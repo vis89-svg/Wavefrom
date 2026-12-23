@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.config import DEFAULT_CLEANUP_MODEL
+from src.platform_utils import IS_WINDOWS
 from src.ui import theme as T
 from src.ui.icons import ToggleSwitch
 from src.version import APP_NAME
@@ -170,7 +171,8 @@ class SettingsPage(QWidget):
         self._row(rows, "Show floating indicator", self._overlay_chk,
                   "The dots above the taskbar")
         self._autostart_chk = ToggleSwitch(bool(s.autostart), T.ACCENT)
-        self._row(rows, "Start with Windows", self._autostart_chk)
+        self._row(rows, "Start with Windows" if IS_WINDOWS
+                  else "Start on login", self._autostart_chk)
 
         # ── Recognition ──────────────────────────────────────────────────
         rows = self._group(lay, "Recognition")

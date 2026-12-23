@@ -1,8 +1,10 @@
-"""Configuration: settings.json + Windows Credential Locker + env fallbacks.
+"""Configuration: settings.json + OS credential store + env fallbacks.
 
-Secrets (the Groq API key) go to the Windows Credential Locker via `keyring`,
-never plaintext on disk. Non-secret settings live in settings.json next to the
-app (or in the repo root when running from source).
+Secrets (the Groq API key) go to the system keyring (Windows Credential
+Locker on Windows, Secret Service / KWallet on Linux) via `keyring`, with a
+.env fallback when no keyring backend is available. Non-secret settings live
+in settings.json next to the app (or in the repo root when running from
+source).
 """
 from __future__ import annotations
 
@@ -15,10 +17,24 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from src.platform_utils import IS_WINDOWS
+
 log = logging.getLogger(__name__)
 
-if getattr(sys, "frozen", False):  # packaged .exe: look next to the binary
-    BASE_DIR = Path(sys.executable).resolve().parent
+if getattr(sys, "frozen", False):  # packaged executable
+    if IS_WINDOWS:
+        BASE_DIR = Path(sys.executable).resolve().parent
+    else:
+        # Packaged Linux app lives in a read-only system prefix (/opt/waveform),
+        # so per-user settings, history, logs and .env live under the user's
+        # XDG config directory instead.
+        _config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        BASE_DIR = (Path(_config_home) if _config_home
+                    else Path.home() / ".config") / "waveform"
+        try:
+            BASE_DIR.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -115,6 +131,7 @@ def load_settings() -> Settings:
 
 
 def save_settings(settings: Settings) -> None:
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(
         json.dumps(asdict(settings), indent=2), encoding="utf-8")
 
@@ -135,7 +152,7 @@ def _parse_api_keys(raw: str) -> list[str]:
 
 
 def get_api_key() -> str:
-    """Order: keyring (Windows Credential Locker) -> GROQ_API_KEYS comma list env -> .env -> single GROQ_API_KEY env -> .env."""
+    """Order: keyring (system credential store) -> GROQ_API_KEYS comma list env -> .env -> single GROQ_API_KEY env -> .env."""
     if _HAS_KEYRING:
         try:
             k = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
@@ -187,9 +204,22 @@ def set_api_key(key: str, index: int = 0) -> None:
     key = key.strip()
     if not key:
         raise ValueError("API key cannot be empty")
+    stored = False
     if _HAS_KEYRING:
-        keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key)
-        log.info("API key stored in Windows Credential Locker")
+        try:
+            keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key)
+            stored = True
+        except Exception as e:
+            if IS_WINDOWS:
+                raise
+            # On Linux keyring may be installed without a usable secret
+            # service backend; fall back to the .env store below.
+            log.warning("keyring write failed (%s); persisting key to .env", e)
+    if stored:
+        if IS_WINDOWS:
+            log.info("API key stored in Windows Credential Locker")
+        else:
+            log.info("API key stored in system keyring")
     else:
         log.warning("keyring unavailable; persisting key to .env")
         # Read existing keys from .env
@@ -242,7 +272,40 @@ AUTOSTART_VALUE = "Waveform"
 _LEGACY_AUTOSTART_VALUE = "VoiceFlowDictation"  # pre-rename value name
 
 
+def _linux_autostart_file() -> Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(config_home) if config_home else Path.home() / ".config"
+    return base / "autostart" / "waveform.desktop"
+
+
 def autostart_set(enabled: bool) -> None:
+    if not IS_WINDOWS:
+        # XDG autostart entry (~/.config/autostart/waveform.desktop).
+        path = _linux_autostart_file()
+        if enabled:
+            if getattr(sys, "frozen", False):
+                cmd = f'"{sys.executable}" dictate'
+            else:
+                cmd = f'"{sys.executable}" -m src.main dictate'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Waveform\n"
+                "Comment=Push-to-talk dictation\n"
+                f"Exec={cmd}\n"
+                f"Path={BASE_DIR}\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n",
+                encoding="utf-8",
+            )
+        else:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        return
+
     import winreg
 
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0,
@@ -267,6 +330,9 @@ def autostart_set(enabled: bool) -> None:
 
 
 def autostart_enabled() -> bool:
+    if not IS_WINDOWS:
+        return _linux_autostart_file().is_file()
+
     import winreg
 
     try:

@@ -18,12 +18,19 @@ import wave
 from dataclasses import dataclass
 
 import numpy as np
-import sounddevice as sd
+
+try:
+    import sounddevice as sd
+    _SD_IMPORT_ERROR: Exception | None = None
+except Exception as _e:  # e.g. PortAudio shared library missing on Linux
+    sd = None
+    _SD_IMPORT_ERROR = _e
 
 from src.merge import (PUNCT, MIN_REPEAT_WORDS, _norm, apply_disputes,
                        collapse_adjacent_repeats, diff_plan, ensure_period,
                        find_disputed_blocks, is_hallucinated_filler,
                        merge_segments, strip_trailing_repeat, tokenize)
+from src.platform_utils import IS_WINDOWS
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +43,9 @@ MAX_PROMPT_CHARS = 400
 DROP_RATIO = 0.6  # full pass below this share of slice words = likely dropped audio
 MIN_WORDS_FOR_DROP_CHECK = 20
 _NOTICE_NO_FOCUS = ("Couldn't type it \u2014 Windows kept focus elsewhere. "
-                    "Text copied: press Ctrl+V.")
+                    "Text copied: press Ctrl+V.") if IS_WINDOWS else (
+    "Couldn't type it \u2014 focus stayed elsewhere. "
+    "Text copied: press Ctrl+V.")
 _NOTICE_PASTE_FAILED = ("Couldn't finish typing. The rest is copied: "
                         "press Ctrl+V to complete it.")
 TRIM_PAD_SECS = 0.3  # silence kept around speech when trimming the final pass
@@ -185,6 +194,11 @@ class DictationEngine:
         In hold mode recording ends only on hotkey release (or MAX_RECORD_SECS);
         in tap mode a long silence auto-stops the capture.
         """
+        if sd is None:
+            log.error("Microphone capture unavailable: %s "
+                      "(on Ubuntu install libportaudio2)", _SD_IMPORT_ERROR)
+            self._stop_capture.set()
+            raise RuntimeError(f"sounddevice unavailable: {_SD_IMPORT_ERROR}")
         rate = self._config.sample_rate
         hold_mode = self._mode == "hold"
         chunk = int(rate * 0.03)
@@ -551,7 +565,8 @@ class DictationEngine:
                 self._overlay_state("updating", self._status.committed_text)
                 typed_ok = self._injector.inject_text(quick)
                 if not typed_ok:
-                    log.error("Pre-type failed (Windows kept focus elsewhere)")
+                    log.error("Pre-type failed (%s)", "Windows kept focus elsewhere"
+                              if IS_WINDOWS else "focus stayed elsewhere")
                     self._injector_copy(quick)
                     self._notice(_NOTICE_NO_FOCUS)
             else:
@@ -832,8 +847,14 @@ class DictationEngine:
         if not polished or not polished.strip():
             log.info("Clipboard: no polished text yet")
             return None
-        import pyperclip
-        pyperclip.copy(polished)
+        if IS_WINDOWS:
+            import pyperclip
+            pyperclip.copy(polished)
+        else:
+            from src import clipboard as clipboard_io
+            if not clipboard_io.copy(polished):
+                log.warning("Clipboard: copy failed")
+                return None
         log.info("Clipboard: copied polished text (%d chars)", len(polished))
         return polished
 
@@ -961,8 +982,9 @@ class DictationEngine:
             self._typed_chars = max(0, self._typed_chars - to_delete) + len(to_type)
             return True, new_text
         if outcome == REPLACE_NO_FOCUS:
-            log.error("%s not typed: Windows kept focus elsewhere; clean text "
-                      "copied to the clipboard", what)
+            log.error("%s not typed: %s; clean text copied to the clipboard",
+                      what, "Windows kept focus elsewhere"
+                      if IS_WINDOWS else "focus stayed elsewhere")
             self._injector_copy(new_text)
             self._notice(_NOTICE_NO_FOCUS)
             return False, on_screen

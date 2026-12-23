@@ -20,7 +20,6 @@ import traceback
 from dataclasses import fields
 from pathlib import Path
 
-import keyboard
 from dotenv import load_dotenv
 
 try:
@@ -33,9 +32,11 @@ except ImportError:
 from src.cleanup import CleanupClient
 from src.config import (ENV_PATH, LOGS_DIR, Settings, autostart_enabled, autostart_set,
                         get_api_key, load_settings, validate)
+from src.hotkey_backend import keyboard
 from src.inject import TextInjector
 from src.local_engine import LocalWhisperEngine
 from src.notify import toast as toast_win
+from src.platform_utils import IS_LINUX, IS_WINDOWS, is_wayland
 from src.single_instance import acquire as acquire_mutex
 from src.streaming import DictationEngine
 from src.transcribe import TranscriptionClient
@@ -113,6 +114,10 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
 
 
 def _cmd_dictate(args: argparse.Namespace) -> int:
+    if IS_LINUX and is_wayland():
+        log.warning("Wayland session detected. For system-wide hotkeys and "
+                    "reliable typing, log in with 'Ubuntu on Xorg'; ydotool "
+                    "can extend typing to native Wayland windows.")
     settings = load_settings()
     if args.skip_cleanup:
         settings.cleanup_model = None
@@ -196,12 +201,32 @@ _MOD_VKS = {
     "shift": (0x10,),
     "win": (0x5B, 0x5C),
 }
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
 
+if IS_WINDOWS:
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
-def _physically_down(vks) -> bool:
-    """True if any of the given virtual-key codes is physically held."""
-    return any(_user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks)
+    def _physically_down(vks) -> bool:
+        """True if any of the given virtual-key codes is physically held."""
+        return any(_user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks)
+else:
+    # Linux: translate the same virtual-key codes to modifier token names
+    # tracked by the X11 hotkey poller (src/linux_hotkeys.py).
+    _VK_TO_MOD_NAMES = {
+        0x11: ("ctrl",),
+        0x12: ("alt",),
+        0x10: ("shift",),
+        0x5B: ("win",),
+        0x5C: ("win",),
+    }
+
+    def _physically_down(vks) -> bool:
+        """True if any of the given virtual-key codes is physically held."""
+        try:
+            from src.linux_hotkeys import physically_down
+            return any(physically_down(_VK_TO_MOD_NAMES.get(vk, ()))
+                       for vk in vks)
+        except Exception:
+            return False
 
 
 class HotkeyController:

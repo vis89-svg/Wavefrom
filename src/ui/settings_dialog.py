@@ -7,6 +7,7 @@ from dataclasses import asdict
 from tkinter import messagebox, ttk
 
 from src.config import DEFAULT_CLEANUP_MODEL
+from src.platform_utils import IS_WINDOWS
 from src.version import APP_NAME
 
 log = logging.getLogger(__name__)
@@ -134,7 +135,8 @@ def show_settings_dialog(settings, on_save=None) -> bool:
     row += 1
 
     key_entry = ttk.Entry(frm, textvariable=key_var, width=30, show="*")
-    field(row, "Groq API key (Windows Credential Locker)", key_entry)
+    field(row, "Groq API key (Windows Credential Locker)" if IS_WINDOWS
+          else "Groq API key (system keyring)", key_entry)
 
     def _toggle_key():
         key_shown.set(not key_shown.get())
@@ -146,7 +148,8 @@ def show_settings_dialog(settings, on_save=None) -> bool:
     row += 1
 
     autostart_chk = ttk.Checkbutton(frm, variable=autostart_var)
-    field(row, "Start with Windows", autostart_chk)
+    field(row, "Start with Windows" if IS_WINDOWS else "Start on login",
+          autostart_chk)
     row += 1
 
     def _save():

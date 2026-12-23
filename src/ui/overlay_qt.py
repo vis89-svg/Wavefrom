@@ -25,6 +25,8 @@ import math
 import threading
 import time
 
+from src.platform_utils import IS_WINDOWS
+
 from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QPointF, QRect,
                             QRectF, QSize, Qt, QTimer, QVariantAnimation,
                             Signal)
@@ -54,7 +56,10 @@ _HWND_TOPMOST = -1
 _SWP_NOMOVE = 0x0002
 _SWP_NOSIZE = 0x0001
 
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
+if IS_WINDOWS:
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+else:
+    _user32 = None
 
 
 # ── State helpers ─────────────────────────────────────────────────────────────
@@ -241,6 +246,30 @@ def save_expanded_pref(expanded: bool) -> None:
 
 
 # ── Win32 helpers ─────────────────────────────────────────────────────────────
+def _set_click_through_linux(widget, interactive: bool) -> None:
+    """Linux equivalent of WS_EX_TRANSPARENT: clear/restore the window's
+    X11 input shape on XCB (Xorg/XWayland), or fall back to Qt's
+    WindowTransparentForInput flag on native Wayland."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        platform = QGuiApplication.platformName() or ""
+        if platform.startswith("xcb"):
+            from src.linux_x11 import set_input_shape
+            set_input_shape(int(widget.winId()), interactive)
+            return
+        # Native Wayland (or offscreen): use Qt's own input-transparent flag.
+        was_visible = widget.isVisible()
+        widget.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, not interactive)
+        widget.setWindowFlag(
+            Qt.WindowType.WindowTransparentForInput, not interactive)
+        if was_visible:
+            widget.show()
+            widget.raise_()
+    except Exception as e:
+        log.debug("Linux click-through toggle failed: %s", e)
+
+
 def _set_window_ex_style(hwnd: int, interactive: bool) -> None:
     """Apply WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, and
     toggle WS_EX_TRANSPARENT on/off for click-through."""
@@ -784,8 +813,11 @@ class OverlayWindow(QWidget):
 
     # ── Click-through ───────────────────────────────────────────────────
     def _set_interactive(self, interactive: bool) -> None:
-        hwnd = int(self.winId())
-        _set_window_ex_style(hwnd, interactive)
+        if IS_WINDOWS:
+            hwnd = int(self.winId())
+            _set_window_ex_style(hwnd, interactive)
+        else:
+            _set_click_through_linux(self, interactive)
 
     def _make_click_through(self) -> None:
         self._set_interactive(False)
@@ -1342,6 +1374,14 @@ class OverlayWindow(QWidget):
 
     # ── Force topmost via Win32 ─────────────────────────────────────────
     def _force_topmost(self) -> None:
+        if not IS_WINDOWS:
+            # WindowStaysOnTopHint already handles stacking on X11/Wayland;
+            # re-raising is enough to keep the overlay above normal windows.
+            try:
+                self.raise_()
+            except Exception as e:
+                log.debug("_force_topmost failed: %s", e)
+            return
         try:
             hwnd = int(self.winId())
             _user32.SetWindowPos(

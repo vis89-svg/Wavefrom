@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -56,9 +56,71 @@ jobs:
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "voiceflow_install.iss"
 
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: Output/Waveform_Installer.exe
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev libportaudio2 libnotify-bin libx11-6 libxext6 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxkbcommon-x11-0 libgl1 libegl1 \
+            libfontconfig1 xclip desktop-file-utils
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build Ubuntu installer (.deb)
+        run: bash packaging/linux/build_deb.sh
+
+      - name: Verify package metadata and smoke-test binary
+        run: |
+          chmod +x build/linux-deb/dist/waveform/waveform
+          build/linux-deb/dist/waveform/waveform --version
+          dpkg-deb --info dist/Waveform_*_amd64.deb
+          dpkg-deb --contents dist/Waveform_*_amd64.deb | head -40
+          desktop-file-validate packaging/linux/waveform.desktop
+
+      - name: Upload Ubuntu installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-installer
+          path: dist/Waveform_*_amd64.deb
+
+  publish:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -la release-assets
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: Output/Waveform_Installer.exe
+          files: |
+            release-assets/Waveform_Installer.exe
+            release-assets/Waveform_*_amd64.deb
           generate_release_notes: true

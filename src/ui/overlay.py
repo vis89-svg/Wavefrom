@@ -13,7 +13,13 @@ import logging
 import queue
 import threading
 import time
-import tkinter as tk
+
+try:
+    import tkinter as tk
+except Exception:  # optional legacy overlay; python3-tk may be absent
+    tk = None
+
+from src.platform_utils import IS_WINDOWS
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +54,7 @@ _WS_EX_TRANSPARENT = 0x00000020
 _WS_EX_TOOLWINDOW = 0x00000080
 _WS_EX_NOACTIVATE = 0x08000000
 
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32 = ctypes.WinDLL("user32", use_last_error=True) if IS_WINDOWS else None
 
 _SPI_GETWORKAREA = 0x0030
 
@@ -60,6 +66,8 @@ class _RECT(ctypes.Structure):
 
 def _work_area() -> tuple[int, int, int, int] | None:
     """Visible desktop area excluding the taskbar, or None on failure."""
+    if not IS_WINDOWS:
+        return None
     rect = _RECT()
     if _user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
         return rect.left, rect.top, rect.right, rect.bottom
@@ -89,6 +97,15 @@ def _clamp_pos(x: int, y: int, w: int, h: int,
 
 
 def _cursor_pos() -> tuple[int, int]:
+    if not IS_WINDOWS:
+        try:
+            root = getattr(tk, "_default_root", None) if tk is not None else None
+            if root is not None:
+                return root.winfo_pointerxy()
+        except Exception:
+            pass
+        return 0, 0
+
     class POINT(ctypes.Structure):
         _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
@@ -500,6 +517,10 @@ class OverlayWindow:
         land in the (non-editable) popup instead of the target app.
         """
         try:
+            if not IS_WINDOWS:
+                from src.linux_x11 import set_input_shape
+                set_input_shape(int(self._root.winfo_id()), interactive)
+                return
             hwnd = _user32.GetParent(self._root.winfo_id())
             if not hwnd:
                 return

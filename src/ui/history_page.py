@@ -8,8 +8,6 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, timedelta
 
-import pyperclip
-
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
@@ -148,7 +146,9 @@ class _Card(QFrame):
 
     def _copy(self) -> None:
         try:
-            pyperclip.copy(self._entry["text"])
+            from src import clipboard as clipboard_io
+            if not clipboard_io.copy(self._entry["text"]):
+                raise RuntimeError("clipboard unavailable")
             self._copy_btn.setText(" Copied")
             self._copy_btn.setIcon(button_icon("check", 14, T.SUCCESS))
             QTimer.singleShot(1500, self._reset_copy)

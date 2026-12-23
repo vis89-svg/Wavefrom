@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Waveform
+GenericName=Voice Dictation
+Comment=Push-to-talk dictation
+Exec=waveform
+Icon=waveform
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;voice;speech;transcription;waveform;
+StartupNotify=false
+StartupWMClass=waveform
