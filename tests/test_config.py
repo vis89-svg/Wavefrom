@@ -207,5 +207,5 @@ def test_v6_migration_turns_auto_cleanup_off(tmp_path, monkeypatch):
                                 "local_engine": True, "local_model": "parakeet-en"}))
     s = config.load_settings()
     assert s.cleanup_model is None
-    assert s.post_process is True and s.filler_level == "light"
+    assert s.post_process is True and s.filler_level == "strong"
     assert json.loads(path.read_text())["version"] == config.SETTINGS_VERSION

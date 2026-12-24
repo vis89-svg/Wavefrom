@@ -105,7 +105,7 @@ class Settings:
     post_process: bool = True
     # Local, rule-based cleanup (src/text_rules.py): off | light | strong.
     # light: uh/um/hmm + stutters; strong: also filler "you know"/"like".
-    filler_level: str = "light"
+    filler_level: str = "strong"
 
     @property
     def use_cloud(self) -> bool:

@@ -22,6 +22,7 @@ Groq-only arguments (verbose/temperature/model).
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -31,6 +32,7 @@ import threading
 import time
 import urllib.request
 import wave
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -241,6 +243,10 @@ class ParakeetEngine:
         self._ready = threading.Event()
         self._last_wait_notice = 0.0
         self._lock = threading.Lock()
+        # Text of already-decoded chunks, keyed by their exact audio, so the
+        # final pass reuses what prefetch() decoded while the user talked.
+        self._chunk_cache: "OrderedDict[bytes, tuple[str, tuple]]" = OrderedDict()
+        self._cache_lock = threading.Lock()
         self._hotwords: tuple[str, ...] = tuple(
             w.strip() for w in (hotwords or ()) if w and w.strip())
         threading.Thread(target=self._load, daemon=True,
@@ -397,6 +403,39 @@ class ParakeetEngine:
             self._recognizer.decode_stream(stream)
             return (stream.result.text or "").strip()
 
+    def _decode_cached(self, samples: np.ndarray) -> tuple[str, bool]:
+        key = hashlib.blake2b(samples.tobytes(), digest_size=16,
+                              person=self._model_key.encode()[:16]).digest()
+        hot = self._hotwords
+        with self._cache_lock:
+            cached = self._chunk_cache.get(key)
+            if cached is not None and cached[1] == hot:
+                self._chunk_cache.move_to_end(key)
+                return cached[0], True
+        text = self._decode(samples)
+        with self._cache_lock:
+            self._chunk_cache[key] = (text, hot)
+            while len(self._chunk_cache) > 128:
+                self._chunk_cache.popitem(last=False)
+        return text, False
+
+    def prefetch(self, audio_bytes: bytes) -> int:
+        """Decode the finished parts of a recording that is still going, so
+        the final pass at release only has the last few seconds left. Every
+        chunk but the last (which may still grow) is decoded and cached.
+        Returns how many chunks were newly decoded."""
+        if not self._ready.is_set() or not self._use_vad:
+            return 0
+        samples = _pcm_float(audio_bytes)
+        if len(samples) <= CHUNK_SECS * SAMPLE_RATE * 1.2:
+            return 0
+        chunks = self._chunks(self._speech_spans(samples), len(samples))
+        new = 0
+        for a, b in chunks[:-1]:
+            _text, hit = self._decode_cached(samples[a:b])
+            new += not hit
+        return new
+
     def _speech_spans(self, samples: np.ndarray) -> list[tuple[int, int]]:
         """(start, end) sample ranges of speech found by Silero VAD."""
         if self._vad_config is None:
@@ -466,9 +505,17 @@ class ParakeetEngine:
                       len(samples) / SAMPLE_RATE)
             return ""
         if self._use_vad and len(samples) > CHUNK_SECS * SAMPLE_RATE * 1.2:
-            parts = [self._decode(samples[a:b])
-                     for a, b in self._chunks(spans, len(samples))]
+            chunks = self._chunks(spans, len(samples))
+            reused = 0
+            parts = []
+            for a, b in chunks:
+                text, hit = self._decode_cached(samples[a:b])
+                reused += hit
+                parts.append(text)
             text = " ".join(p for p in parts if p)
+            if reused:
+                log.info("Parakeet: reused %d of %d chunks decoded while "
+                         "you were talking", reused, len(chunks))
         else:
             text = self._decode(samples)
         log.debug("Parakeet decoded %.1fs audio in %.2fs",

@@ -305,6 +305,12 @@ class SettingsPage(QWidget):
         self._save_btn.clicked.connect(self._on_save)
         btn_row.addWidget(self._save_btn)
         lay.addLayout(btn_row)
+        from src.version import build_label
+        ver = QLabel(build_label())
+        ver.setStyleSheet(_ROW_HINT)
+        ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        ver.setContentsMargins(4, 14, 0, 0)
+        lay.addWidget(ver)
         lay.addStretch()
 
         scroll.setWidget(container)

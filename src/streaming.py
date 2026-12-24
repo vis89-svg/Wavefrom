@@ -40,6 +40,11 @@ SILENCE_PERIOD_SECS = 1.5
 MAX_SILENCE_SECS = 5.0
 MAX_RECORD_SECS = 120.0
 MAX_PROMPT_CHARS = 400
+# Linux types ~60 characters a second through uinput; longer final text is
+# pasted in one go instead (Windows' SendInput is fast enough to type).
+PASTE_MIN_CHARS = 60
+# How often the finished part of a recording is checked in the background.
+PREFETCH_EVERY_SECS = 4.0
 DROP_RATIO = 0.6  # full pass below this share of slice words = likely dropped audio
 MIN_WORDS_FOR_DROP_CHECK = 20
 _NOTICE_NO_FOCUS = ("Couldn't type it \u2014 Windows kept focus elsewhere. "
@@ -226,6 +231,7 @@ class DictationEngine:
         had_speech = False
         max_len = int(rate * MAX_RECORD_SECS)
 
+        prefetch_stop = self._start_prefetch(all_frames, rate)
         with sd.InputStream(samplerate=rate, channels=1, dtype="int16",
                             blocksize=chunk) as stream:
             self._overlay_state("recording")
@@ -266,6 +272,8 @@ class DictationEngine:
             if buffer and had_speech:
                 self._slice_q.put(_to_wav(np.concatenate(buffer), rate))
 
+        if prefetch_stop is not None:
+            prefetch_stop.set()
         if had_speech and all_frames:
             self._full_audio = _to_wav(np.concatenate(all_frames), rate)
         else:
@@ -273,6 +281,33 @@ class DictationEngine:
         self._slice_q.put(None)
         self._active.clear()
         self._overlay_state("idle")
+
+    def _start_prefetch(self, frames: list, rate: int):
+        """While recording, keep decoding the finished part of the audio in
+        the background (local engine only), so the check after release only
+        has the last few seconds left. Returns an Event that stops it."""
+        prefetch = getattr(self._transcriber, "prefetch", None)
+        if prefetch is None or not self._post_process():
+            return None
+        stop = threading.Event()
+
+        def run() -> None:
+            while not stop.wait(PREFETCH_EVERY_SECS):
+                try:
+                    snap = list(frames)
+                    if not snap:
+                        continue
+                    pcm = trim_silence(np.concatenate(snap), rate)
+                    t0 = time.monotonic()
+                    n = prefetch(_to_wav(pcm, rate))
+                    if n:
+                        log.info("Checked %d finished part(s) while recording "
+                                 "(%.1fs)", n, time.monotonic() - t0)
+                except Exception as e:
+                    log.debug("Background check failed: %s", e)
+
+        threading.Thread(target=run, daemon=True, name="prefetch").start()
+        return stop
 
     # ------------------------------------------------------------ worker loop
     def _worker_loop(self) -> None:
@@ -604,7 +639,7 @@ class DictationEngine:
             typed_ok = False
             if window_ok and caret_ok:
                 self._overlay_state("updating", self._status.committed_text)
-                typed_ok = self._injector.inject_text(quick)
+                typed_ok = self._put_text(quick)
                 if not typed_ok:
                     log.error("Pre-type failed (%s)", "Windows kept focus elsewhere"
                               if IS_WINDOWS else "focus stayed elsewhere")
@@ -1090,6 +1125,18 @@ class DictationEngine:
             return raw
         return full or raw
 
+    def _put_text(self, text: str) -> bool:
+        """Insert a whole finished text at the caret: pasted when long (on
+        Linux, typing it letter by letter took seconds), typed otherwise."""
+        paste = getattr(self._injector, "paste_text", None)
+        if (not IS_WINDOWS and paste is not None
+                and len(text) >= PASTE_MIN_CHARS):
+            t0 = time.monotonic()
+            ok = paste(text)
+            log.info("Pasted %d chars in %.2fs", len(text), time.monotonic() - t0)
+            return ok
+        return self._injector.inject_text(text)
+
     def _filler_level(self) -> str:
         level = getattr(self._config, "filler_level", "light")
         return level if level in ("off", "light", "strong") else "light"
@@ -1138,7 +1185,7 @@ class DictationEngine:
                 text = self._apply_corrections(raw)
                 if text and text[-1] not in PUNCT:
                     text += "."
-                if text and self._injector.inject_text(text):
+                if text and self._put_text(text):
                     self._typed_chars += len(text)
                     typed = text
                 elif text:
