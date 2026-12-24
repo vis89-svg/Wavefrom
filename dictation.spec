@@ -1,3 +1,7 @@
+from PyInstaller.utils.hooks import collect_all
+
+_sherpa_datas, _sherpa_bins, _sherpa_hidden = collect_all('sherpa_onnx')
+
 # -*- mode: python ; coding: utf-8 -*-
 
 block_cipher = None
@@ -5,10 +9,10 @@ block_cipher = None
 a = Analysis(
     ["src\\main.py"],
     pathex=["."],
-    binaries=[],
+    binaries=_sherpa_bins,
     datas=[(".env.example", "."), ("assets/logo_mark.png", "assets"),
-           ("assets/fonts/*.ttf", "assets/fonts"), ("assets/fonts/Inter-OFL.txt", "assets/fonts")],
-    hiddenimports=["keyboard", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtDBus", "sounddevice"],
+           ("assets/fonts/*.ttf", "assets/fonts"), ("assets/fonts/Inter-OFL.txt", "assets/fonts")] + _sherpa_datas,
+    hiddenimports=["keyboard", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets", "PySide6.QtDBus", "sounddevice", "src.parakeet_engine", *_sherpa_hidden],
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter.test", "numpy.test", "pytest"],

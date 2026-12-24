@@ -90,8 +90,8 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: XgenF1 <vis89-svg@users.noreply.github.com>
 Installed-Size: $INSTALLED_KB
-Depends: libportaudio2, libnotify-bin, libx11-6, libxext6, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxkbcommon-x11-0, libgl1, libegl1, libfontconfig1, xclip | xsel
-Recommends: wl-clipboard, ydotool
+Depends: libportaudio2, libnotify-bin, passwd, udev, libx11-6, libxext6, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxkbcommon-x11-0, libgl1, libegl1, libfontconfig1, xclip | xsel
+Recommends: wl-clipboard
 Description: Push-to-talk voice dictation app
  Waveform is a push-to-talk dictation app: hold a hotkey, speak, release,
  and your words appear as clean, punctuated text wherever your cursor is.
@@ -102,6 +102,32 @@ EOF
 cat > "$DEBROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+# Global hotkeys and typing work like on Windows by reading /dev/input and
+# writing /dev/uinput, which Ubuntu grants to the 'input' group. Make sure
+# uinput is group-accessible and add the installing user to the group.
+mkdir -p /etc/udev/rules.d
+cat > /etc/udev/rules.d/60-waveform-uinput.rules <<'RULE'
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+RULE
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
+fi
+modprobe uinput >/dev/null 2>&1 || true
+TARGET_USER="${SUDO_USER:-}"
+if [ -z "$TARGET_USER" ] && [ -n "${PKEXEC_UID:-}" ]; then
+    TARGET_USER="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+fi
+if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "root" ]; then
+    if ! id -nG "$TARGET_USER" | tr ' ' '\n' | grep -qx input; then
+        usermod -aG input "$TARGET_USER" || true
+        echo "Waveform: added $TARGET_USER to the 'input' group for global"
+        echo "hotkeys and typing. Log out and back in to activate it."
+    fi
+else
+    echo "Waveform: run 'sudo usermod -aG input \$USER' and log out/in"
+    echo "to enable global hotkeys and typing."
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -113,6 +139,9 @@ EOF
 cat > "$DEBROOT/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = "purge" ] || [ "$1" = "remove" ]; then
+    rm -f /etc/udev/rules.d/60-waveform-uinput.rules
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -q -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi

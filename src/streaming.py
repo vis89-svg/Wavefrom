@@ -95,7 +95,7 @@ class DictationEngine:
         self._injector = injector
         self._notify = notify
         self._tray = tray
-        self._local = local_engine
+        self._local_flag = local_engine
         self._overlay = overlay
         self._history = history
         self.on_history_update = None
@@ -103,6 +103,10 @@ class DictationEngine:
         self._slice_q: queue.Queue[bytes | None] = queue.Queue()
         self._committed: list[str] = []
         self._typed_text = ""
+        # Live-mode slice text not typed yet because a modifier key was
+        # held (typing then would send Alt+letter shortcuts); it is typed
+        # with the next slice instead of blocking the worker.
+        self._live_pending = ""
         self._typed_context: dict | None = None
         self._typed_chars = 0
         self._full_audio: bytes | None = None
@@ -118,6 +122,14 @@ class DictationEngine:
         self._hold_active = False
         self._mode = getattr(config, "mode", "hold")
         self._target_app = ""
+
+    @property
+    def _local(self) -> bool:
+        """True when transcription runs on this computer. Derived from the
+        current transcriber (it can be swapped at runtime from Settings), so
+        Groq-only options are never sent to a local engine."""
+        return bool(self._local_flag
+                    or getattr(self._transcriber, "is_local", False))
 
     # ------------------------------------------------------------- lifecycle
     def start(self, mode: str | None = None) -> bool:
@@ -140,6 +152,7 @@ class DictationEngine:
         # session stay in _committed and leak into the next prompt/merge.
         self._committed = []
         self._typed_text = ""
+        self._live_pending = ""
         self._typed_context = None
         self._typed_chars = 0
         self._full_audio = None
@@ -390,7 +403,23 @@ class DictationEngine:
             else:
                 sep = "" if (not self._typed_text or self._typed_text.endswith(" ")
                              or appended.startswith(" ")) else " "
-                if self._injector.inject_text(sep + appended):
+                if self._live_pending:
+                    nxt = "" if (self._live_pending.endswith(" ")
+                                 or appended.startswith(" ")) else " "
+                    appended = self._live_pending + nxt + appended
+                    self._live_pending = ""
+                    sep = "" if (not self._typed_text or self._typed_text.endswith(" ")
+                                 or appended.startswith(" ")) else " "
+                if _modifiers_held():
+                    # Don't stall this worker for the inject timeout (that
+                    # made every later slice queue up behind it); keep the
+                    # text and type it with the next slice. Anything still
+                    # pending at the end is reconciled by the final diff,
+                    # which only trusts _typed_text.
+                    self._live_pending = appended
+                    log.info("Modifier key held; holding %d chars for the "
+                             "next slice", len(appended))
+                elif self._injector.inject_text(sep + appended):
                     self._typed_chars += len(sep + appended)
                     # Track the literal screen text, never the whole committed
                     # text: committed may contain deferred content that is not
@@ -401,8 +430,9 @@ class DictationEngine:
                     log.error("Slice inject_text timed out; ledger and "
                              "on-screen bookkeeping not advanced for this "
                              "slice's text")
-                log.info("Typed slice text (%d chars); session ledger=%d",
-                         len(sep + appended), self._typed_chars)
+                if not self._live_pending:
+                    log.info("Typed slice text (%d chars); session ledger=%d",
+                             len(sep + appended), self._typed_chars)
         elif not self._injector:
             # No injection target (offline/eval): keep the bookkeeping text
             # aligned with committed so status/finalize stay consistent.
@@ -1251,6 +1281,15 @@ def pcm_from_wav(wav_bytes: bytes) -> tuple[np.ndarray, int]:
         if nch > 1:
             pcm = pcm[::nch]
     return pcm, rate
+
+
+def _modifiers_held() -> bool:
+    """Non-blocking: is Ctrl/Alt/Shift/Win physically held right now?"""
+    try:
+        from src.inject import modifiers_down
+        return bool(modifiers_down())
+    except Exception:
+        return False
 
 
 def _is_rate_limit(exc: Exception) -> bool:

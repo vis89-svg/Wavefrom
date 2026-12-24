@@ -19,6 +19,63 @@ def is_wayland() -> bool:
         os.environ.get("XDG_SESSION_TYPE", "").strip().lower() == "wayland")
 
 
+# Shortcuts Ubuntu's GNOME desktop reserves by default. Linux can't swallow
+# a hotkey the way the Windows hook does, so dictating on one of these also
+# fires the desktop action.
+LINUX_HOTKEY_CONFLICTS = {
+    "win": "GNOME Activities overview",
+    "win+a": "GNOME app grid",
+    "win+v": "GNOME notification list",
+    "win+l": "GNOME lock screen",
+    "win+d": "Ubuntu show desktop",
+    "win+space": "GNOME input-source switch",
+    "win+tab": "GNOME app switcher",
+    "alt+tab": "GNOME window switcher",
+    "alt+space": "GNOME window menu",
+    "alt+f1": "GNOME Activities overview",
+    "alt+f2": "GNOME Run command",
+    "alt+f4": "Close window",
+    "ctrl+alt+t": "Ubuntu open Terminal",
+    "ctrl+alt+del": "GNOME log out",
+    "ctrl+alt+left": "GNOME previous workspace",
+    "ctrl+alt+right": "GNOME next workspace",
+    "shift+win+s": "GNOME screenshot",
+}
+
+
+def normalize_hotkey(hotkey: str) -> str:
+    """Order-independent form of a hotkey string ('alt+ctrl+del')."""
+    return "+".join(sorted(p.strip().lower()
+                           for p in (hotkey or "").split("+") if p.strip()))
+
+
+def hotkey_conflict(hotkey: str, windows_conflicts: dict[str, str]) -> str | None:
+    """Description of the OS/app shortcut `hotkey` collides with, if any."""
+    table = dict(windows_conflicts) if IS_WINDOWS else dict(LINUX_HOTKEY_CONFLICTS)
+    if not IS_WINDOWS:
+        # App-level combos (IDE autocomplete etc.) apply on Linux too.
+        table.update({k: v for k, v in windows_conflicts.items()
+                      if not v.startswith("Windows")})
+    lookup = {normalize_hotkey(k): v for k, v in table.items()}
+    return lookup.get(normalize_hotkey(hotkey))
+
+
+def prefer_xwayland_for_qt() -> None:
+    """On a Wayland session, make Qt use XWayland (xcb) instead of native
+    Wayland. Must run before the QApplication is created.
+
+    Native Wayland does not let an app position its own windows (GNOME
+    centres them), keep them above other windows, or read the global cursor
+    position. The dictation overlay depends on all three to sit just above
+    the taskbar and reveal the mic on hover, as it does on Windows; XWayland
+    allows them. A user-set QT_QPA_PLATFORM is respected.
+    """
+    if not IS_LINUX or os.environ.get("QT_QPA_PLATFORM"):
+        return
+    if is_wayland() and os.environ.get("DISPLAY"):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+
 _FRIENDLY_APPS = {
     "code": "VS Code", "chrome": "Chrome", "google-chrome": "Chrome",
     "google-chrome-stable": "Chrome", "chromium": "Chromium",

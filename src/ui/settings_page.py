@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.config import DEFAULT_CLEANUP_MODEL
-from src.platform_utils import IS_WINDOWS
+from src.platform_utils import IS_WINDOWS, hotkey_conflict, normalize_hotkey
 from src.ui import theme as T
 from src.ui.icons import ToggleSwitch
 from src.version import APP_NAME
@@ -45,12 +45,20 @@ _HOTKEY_CONFLICTS = {
 }
 
 
+# (label, local_engine, local_model)
+_ENGINE_CHOICES = (
+    ("On this computer: Parakeet English (unlimited)", True, "parakeet-en"),
+    ("On this computer: Parakeet multilingual (unlimited)", True, "parakeet-multi"),
+    ("Groq cloud (free tier: 100 requests/day)", False, ""),
+)
+
+
 def _normalize_hotkey(hotkey: str) -> str:
-    return "+".join(sorted(p.strip() for p in hotkey.split("+") if p.strip()))
+    return normalize_hotkey(hotkey)
 
 
 def _hotkey_conflict(hotkey: str) -> str | None:
-    return _HOTKEY_CONFLICTS.get(_normalize_hotkey(hotkey))
+    return hotkey_conflict(hotkey, _HOTKEY_CONFLICTS)
 
 
 _PAGE_STYLE = f"""
@@ -105,6 +113,7 @@ class SettingsPage(QWidget):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.setSpacing(0)
         lay.addWidget(frame)
+        self._last_group = (head, frame)  # lets a whole group be hidden
         return rows
 
     def _row(self, rows: QVBoxLayout, title: str, control: QWidget,
@@ -164,7 +173,7 @@ class SettingsPage(QWidget):
         self._hotkey_edit = QLineEdit(s.hotkey)
         self._row(rows, "Hold to dictate", self._hotkey_edit,
                   "Hold, speak, release — typed once, cleaned", 170)
-        self._live_hotkey_edit = QLineEdit(getattr(s, "live_hotkey", "ctrl+alt+d"))
+        self._live_hotkey_edit = QLineEdit(getattr(s, "live_hotkey", "alt+a"))
         self._row(rows, "Hands-free typing", self._live_hotkey_edit,
                   "Tap once, then speak — types live as you talk", 170)
         self._overlay_chk = ToggleSwitch(bool(getattr(s, "overlay", True)), T.ACCENT)
@@ -176,6 +185,18 @@ class SettingsPage(QWidget):
 
         # ── Recognition ──────────────────────────────────────────────────
         rows = self._group(lay, "Recognition")
+        self._engine_combo = QComboBox()
+        self._engine_choices = list(_ENGINE_CHOICES)
+        current_local = getattr(s, "local_model", "parakeet-en")
+        if s.local_engine and current_local not in ("parakeet-en", "parakeet-multi"):
+            # A faster-whisper size picked via config/env: keep it selectable.
+            self._engine_choices.append(
+                (f"On this computer: Whisper {current_local}", True, current_local))
+        for label, _local, _model in self._engine_choices:
+            self._engine_combo.addItem(label)
+        self._engine_combo.setCurrentIndex(self._engine_index(s))
+        self._row(rows, "Speech engine", self._engine_combo,
+                  self._engine_hint(), 300)
         self._lang_edit = QLineEdit(s.language or "")
         self._lang_edit.setPlaceholderText("auto")
         self._row(rows, "Language", self._lang_edit,
@@ -188,8 +209,18 @@ class SettingsPage(QWidget):
         self._row(rows, "Live preview interval", self._slice_edit,
                   "Seconds between live updates (2–6). Lower is snappier.", 70)
 
+        # ── Groq (optional cloud features) ───────────────────────────────
+        rows = self._group(lay, "Groq cloud")
+        self._groq_chk = ToggleSwitch(bool(getattr(s, "groq_enabled", False)), T.ACCENT)
+        self._row(rows, "Use Groq", self._groq_chk,
+                  "Off: everything runs on this computer. On: adds AI cleanup, "
+                  "the Polish button and the Groq speech engine (needs a free "
+                  "API key; 100 requests a day).")
+        self._groq_groups: list = []
+
         # ── AI cleanup ───────────────────────────────────────────────────
         rows = self._group(lay, "AI cleanup")
+        self._groq_groups.append(self._last_group)
         self._cleanup_combo = QComboBox()
         self._cleanup_combo.addItems(["off", "correcting", "conservative", "polish"])
         current_mode = s.cleanup_mode if s.cleanup_model else "off"
@@ -217,6 +248,7 @@ class SettingsPage(QWidget):
 
         # ── Groq API key ─────────────────────────────────────────────────
         rows = self._group(lay, "Groq API key")
+        self._groq_groups.append(self._last_group)
         self._key_edit = QLineEdit()
         self._key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._key_edit.setPlaceholderText("Paste a new key to replace it")
@@ -231,6 +263,9 @@ class SettingsPage(QWidget):
                 else QLineEdit.EchoMode.Password))
         self._row(rows, "Show key", self._show_key_chk)
 
+        self._groq_chk.toggled.connect(self._apply_groq_visibility)
+        self._apply_groq_visibility(self._groq_chk.isChecked())
+
         lay.addSpacing(18)
         btn_row = QHBoxLayout()
         btn_row.addStretch()
@@ -243,6 +278,35 @@ class SettingsPage(QWidget):
 
         scroll.setWidget(container)
         outer.addWidget(scroll, stretch=1)
+
+    def _apply_groq_visibility(self, on: bool) -> None:
+        """Groq off: hide its sections and the Groq engine choice."""
+        for head, frame in self._groq_groups:
+            head.setVisible(on)
+            frame.setVisible(on)
+        model = self._engine_combo.model()
+        for i, (_label, local, _m) in enumerate(self._engine_choices):
+            if not local:
+                model.item(i).setEnabled(on)
+                if not on and self._engine_combo.currentIndex() == i:
+                    self._engine_combo.setCurrentIndex(0)
+
+    def _engine_index(self, s) -> int:
+        for i, (_label, local, model) in enumerate(self._engine_choices):
+            if bool(s.local_engine) == local and (not local or model == s.local_model):
+                return i
+        return 0
+
+    @staticmethod
+    def _engine_hint() -> str:
+        try:
+            from src.parakeet_engine import model_ready
+            ready = model_ready("parakeet-en")
+        except Exception:
+            ready = False
+        local = ("Parakeet runs on this computer: unlimited and works offline"
+                 + ("" if ready else " (downloads ~480 MB once)"))
+        return local + ". Groq's free tier allows 100 requests a day."
 
     def _on_save(self) -> None:
         from src.config import save_settings, set_api_key, get_api_key
@@ -287,8 +351,22 @@ class SettingsPage(QWidget):
             return
 
         cleanup_mode = self._cleanup_combo.currentText()
+        _label, use_local, local_model = self._engine_choices[
+            self._engine_combo.currentIndex()]
+        groq_on = self._groq_chk.isChecked()
+        if not use_local and not groq_on:
+            use_local, local_model = True, "parakeet-en"
+        if groq_on and not use_local and not (key or get_api_key()):
+            QMessageBox.warning(
+                self, "Settings",
+                "The Groq engine needs an API key. Add one below, or pick "
+                "the on-device engine.")
+            return
         updated = type(self._settings)(**{
             **asdict(self._settings),
+            "local_engine": use_local,
+            "groq_enabled": groq_on,
+            "local_model": local_model if use_local else self._settings.local_model,
             "hotkey": hotkey,
             "live_hotkey": live_hotkey,
             "language": self._lang_edit.text().strip() or None,

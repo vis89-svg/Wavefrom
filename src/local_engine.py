@@ -18,6 +18,7 @@ except ImportError:
 
 
 class LocalWhisperEngine:
+    is_local = True  # DictationEngine skips Groq-only request options
     """Transcribes WAV bytes locally. Slower than Groq but unlimited quota."""
 
     def __init__(self, model: str = "small", vad_filter: bool = False):
@@ -34,7 +35,7 @@ class LocalWhisperEngine:
 
     def transcribe_bytes(self, audio_bytes: bytes, filename: str = "audio.wav",
                          language: str | None = None,
-                         prompt: str | None = None) -> str:
+                         prompt: str | None = None, **_groq_only) -> str:
         import io
         import wave
 

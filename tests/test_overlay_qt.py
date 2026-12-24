@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 import src.ui.overlay_qt as ov
+from src.platform_utils import IS_WINDOWS
 from src.ui.overlay_qt import (_AUTO_DISMISS_MS, _DOT_GAP_RATIO, _DOT_PX, _RADIUS,
                                _REC_CM, _REC_H_CM, _TEXT_CM, _TEXT_H_CM, _WIDE_CM, _WIDE_H_CM,
                                OverlayWindow,
@@ -86,7 +87,8 @@ def test_idle_dots_are_small():
     win = OverlayWindow()
     win.start()
     assert win._dot == _DOT_PX <= 10
-    assert win.width() < 120 and win.height() < 32
+    pad = 0 if IS_WINDOWS else 2 * ov._HOVER_PAD
+    assert win.width() < 120 + pad and win.height() < 32 + pad
 
 
 def test_level_bars_decay_toward_silence():
@@ -136,7 +138,7 @@ def test_one_box_through_record_busy_done_and_back():
     win._collapse_to_bar()
     _settle(win)
     assert win._t == 0.0 and not c.isVisible()
-    assert win.width() < 120  # back to the three small dots
+    assert win.width() < 120 + (0 if IS_WINDOWS else 2 * ov._HOVER_PAD)  # back to the three small dots
 
 
 def test_long_text_scrolls_inside_the_box():
@@ -248,13 +250,20 @@ def test_mic_drop_pulls_out_then_neck_snaps():
     assert dx1 > 8 / 2 + _MIC_D / 2
 
 
+def _point_at(win, monkeypatch, pos, inside):
+    """Move the cursor: Windows polls QCursor.pos(); Linux (XWayland can't
+    see the cursor outside our window) uses the window's enter/leave."""
+    monkeypatch.setattr(ov.QCursor, "pos", staticmethod(lambda: pos))
+    win._pointer_inside = inside
+
+
 def test_hover_brings_mic_out_and_click_starts_live_typing(monkeypatch):
     win = OverlayWindow()
     clicked = []
     win.set_mic_callback(lambda: clicked.append(True))
     win.start()
     _settle(win)
-    monkeypatch.setattr(ov.QCursor, "pos", staticmethod(lambda: win.geometry().center()))
+    _point_at(win, monkeypatch, win.geometry().center(), True)
     win._poll_hover()
     assert win._mic_open
     win._mic_anim.setCurrentTime(win._mic_anim.duration())
@@ -270,9 +279,9 @@ def test_cursor_leaving_tucks_mic_back(monkeypatch):
     win = OverlayWindow()
     win.start()
     _settle(win)
-    monkeypatch.setattr(ov.QCursor, "pos", staticmethod(lambda: win.geometry().center()))
+    _point_at(win, monkeypatch, win.geometry().center(), True)
     win._poll_hover()
-    monkeypatch.setattr(ov.QCursor, "pos", staticmethod(lambda: QPoint(-5000, -5000)))
+    _point_at(win, monkeypatch, QPoint(-5000, -5000), False)
     win._poll_hover()
     assert not win._mic_open
     win._mic_anim.setCurrentTime(win._mic_anim.duration())

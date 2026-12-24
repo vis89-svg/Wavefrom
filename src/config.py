@@ -45,7 +45,7 @@ ENV_PATH = BASE_DIR / ".env"
 DEFAULT_WHISPER_MODEL = "whisper-large-v3-turbo"
 DEFAULT_CLEANUP_MODEL = "openai/gpt-oss-120b"
 DEFAULT_FINAL_MODEL = "whisper-large-v3"  # whole-recording pass on release
-SETTINGS_VERSION = 4
+SETTINGS_VERSION = 5
 DEFAULT_SAMPLE_RATE = 16000
 
 KEYRING_SERVICE = "Waveform"
@@ -66,7 +66,7 @@ class Settings:
     mode: str = "hold"  # hold | tap — legacy default mode for start() when no
                         # explicit mode is passed (e.g. dictate_bytes()/tests);
                         # the live app now always passes an explicit mode.
-    live_hotkey: str = "ctrl+alt+d"  # tap-style live-typing hotkey
+    live_hotkey: str = "alt+a"  # tap-style live-typing hotkey
     whisper_model: str = DEFAULT_WHISPER_MODEL  # live-preview slices
     final_model: str | None = DEFAULT_FINAL_MODEL  # None = use whisper_model
     cleanup_model: str | None = DEFAULT_CLEANUP_MODEL
@@ -77,8 +77,12 @@ class Settings:
     toasts: bool = True
     tray: bool = True
     autostart: bool = False
-    local_engine: bool = False
-    local_model: str = "small"
+    # Speech recognition runs on this computer by default (Parakeet, via
+    # sherpa-onnx): Groq's free tier is capped at 100 requests/day, which
+    # live typing uses up in minutes. local_model: parakeet-en |
+    # parakeet-multi | a faster-whisper size (tiny/base/small/...).
+    local_engine: bool = True
+    local_model: str = "parakeet-en"
     vad_filter: bool = False  # local engine only; off = keep all spoken content
     domain_hint: str = ""     # optional Whisper context prompt (e.g. "software development")
     glossary: list[str] = field(default_factory=list)  # names/terms to keep verbatim
@@ -90,10 +94,16 @@ class Settings:
     app_tone: bool = True     # pass the foreground window title to cleanup
     version: int = SETTINGS_VERSION
     groq_api_key: str = ""
+    # Master switch for everything that talks to Groq: the cloud speech
+    # engine, the fallback while the local model loads, AI cleanup and the
+    # Polish button. Off by default: Waveform runs fully on this computer.
+    # The Groq code stays in place; turning this on restores it all.
+    groq_enabled: bool = False
 
     @property
     def use_cloud(self) -> bool:
-        return not self.local_engine
+        """True when speech recognition goes to Groq."""
+        return self.groq_enabled and not self.local_engine
 
 
 Config = Settings  # backwards compatibility; new code should use Settings
@@ -122,6 +132,19 @@ def load_settings() -> Settings:
             s.cleanup_model = DEFAULT_CLEANUP_MODEL
         if data.get("verify", True) is True:
             s.verify = False
+        s.version = SETTINGS_VERSION
+        try:
+            save_settings(s)
+        except Exception as e:
+            log.debug("settings migration save failed: %s", e)
+    if data and int(data.get("version", 0) or 0) < 5:
+        # v5: on-device Parakeet becomes the default engine (Groq's free
+        # tier dropped to 100 requests/day). Only a still-default setup
+        # (cloud engine, untouched local model) is switched.
+        if not data.get("local_engine") and data.get("local_model", "small") == "small":
+            s.local_engine = True
+            s.local_model = ("parakeet-en" if (s.language or "en") == "en"
+                             else "parakeet-multi")
         s.version = SETTINGS_VERSION
         try:
             save_settings(s)

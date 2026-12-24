@@ -552,6 +552,8 @@ class _BoxContent(QWidget):
         for b in (self._polish_btn, self._send_btn, self._clip_btn,
                   self._expand_btn, self._done_stretch):
             b.setVisible(done)
+        # Polish needs the Groq LLM; hidden when Groq is switched off.
+        self._polish_btn.setVisible(done and getattr(self, "polish_available", True))
         self._x_btn.setVisible(done)  # recording: shown on hover only
         self._apply_mode_sizes(big=not done)
 
@@ -688,6 +690,9 @@ class OverlayWindow(QWidget):
         self._mic_open = False   # cursor near the dots -> mic out
         self._mic_hot = False    # cursor over the mic button itself
         self._mic_anim: QVariantAnimation | None = None
+        # Linux: X11/XWayland can't report the cursor when it isn't over one
+        # of our windows, so the resting dots take input and use enter/leave.
+        self._pointer_inside = False
 
         # Sizes in px for the current screen (set in start()).
         self._ppc = 96 / 2.54
@@ -736,11 +741,15 @@ class OverlayWindow(QWidget):
 
     # ── UI construction ──────────────────────────────────────────────────
     def _build_ui(self) -> None:
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-        )
+        flags = (Qt.WindowType.FramelessWindowHint
+                 | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.Tool)
+        if not IS_WINDOWS:
+            # Override-redirect X11 window: the window manager neither moves
+            # it (Mutter would otherwise centre it) nor stacks it below other
+            # windows -- the Linux equivalent of the Win32 topmost tool window.
+            flags |= Qt.WindowType.X11BypassWindowManagerHint
+        self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self._content = _BoxContent(self._strip_h, self._rec_h, self)
@@ -775,6 +784,12 @@ class OverlayWindow(QWidget):
     def set_polish_callback(self, callback) -> None:
         self._polish_callback = callback
 
+    def set_polish_available(self, available: bool) -> None:
+        """Show/hide the Polish button (it needs the Groq cleanup model)."""
+        self._content.polish_available = bool(available)
+        if self._mode_state == "done":
+            self._content._polish_btn.setVisible(bool(available))
+
     def set_send_callback(self, callback) -> None:
         self._send_callback = callback
 
@@ -805,6 +820,8 @@ class OverlayWindow(QWidget):
         self.raise_()
         self._force_topmost()
         self._make_click_through()
+        if not IS_WINDOWS:
+            self._set_interactive(True)  # hover needs pointer events
         self._hover_timer.start()
 
     def stop(self) -> None:
@@ -939,6 +956,7 @@ class OverlayWindow(QWidget):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True
+        self._pointer_inside = True
         if self._mode_state == "recording":
             self._content._x_btn.show()
         if self._mode_state == "done":
@@ -947,6 +965,9 @@ class OverlayWindow(QWidget):
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
+        self._pointer_inside = False
+        if not IS_WINDOWS and self._at_rest():
+            self._poll_hover()  # tuck the mic away right away
         if self._mode_state == "recording":
             self._content._x_btn.hide()
         self._restart_dismiss()
@@ -1004,6 +1025,8 @@ class OverlayWindow(QWidget):
             self._content.hide()
         if self._t == 0.0 and self._state == "idle" and self._visible:
             self._hover_timer.start()  # back to resting dots: mic available
+            if not IS_WINDOWS:
+                self._set_interactive(True)  # hover needs pointer events
         self.raise_()
         self._force_topmost()
 
@@ -1029,12 +1052,17 @@ class OverlayWindow(QWidget):
             return
         pos = QCursor.pos()
         g = self.geometry()
-        pad = _HOVER_PAD * (2 if self._mic_open else 1)  # hysteresis
-        near = g.adjusted(-pad, -pad, pad, pad).contains(pos)
+        if IS_WINDOWS:
+            pad = _HOVER_PAD * (2 if self._mic_open else 1)  # hysteresis
+            near = g.adjusted(-pad, -pad, pad, pad).contains(pos)
+        else:
+            # The idle canvas already includes the hover padding.
+            near = self._pointer_inside
         if near != self._mic_open:
             self._mic_open = near
-            # Only while the mic is out does this small area take clicks.
-            self._set_interactive(near)
+            if IS_WINDOWS:
+                # Only while the mic is out does this small area take clicks.
+                self._set_interactive(near)
             self._animate_mic(1.0 if near else 0.0)
         hot = False
         if self._mic_open and self._mic_t > 0.9:
@@ -1121,8 +1149,11 @@ class OverlayWindow(QWidget):
         """Resting dots: a canvas centred on the dots, wide enough for the
         hover mic on the right (mirrored left so the dots stay centred)."""
         half = idle_half_width(self._dot)
-        win_w = int(math.ceil(2 * half)) + 2 * _MARGIN
-        win_h = _MIC_D + 2 * _MARGIN
+        # Windows polls the cursor within _HOVER_PAD of the dots; on Linux
+        # the window itself is the hover zone, so it carries that padding.
+        pad = 0 if IS_WINDOWS else _HOVER_PAD
+        win_w = int(math.ceil(2 * half)) + 2 * _MARGIN + 2 * pad
+        win_h = _MIC_D + 2 * _MARGIN + 2 * pad
         screen = self.screen() or QApplication.primaryScreen()
         rect = screen.availableGeometry()
         cx = rect.left() + rect.width() / 2

@@ -1,16 +1,17 @@
-"""keyboard-compatible global hotkey layer for Linux, built on python-xlib.
+"""keyboard-compatible global hotkey layer for Linux.
 
-The Windows build uses the `keyboard` package (a low-level Win32 hook). On
-Linux that package needs root and /dev/input access, so this module provides
-the small subset of its API the app uses — hook(), unhook(), add_hotkey(),
-remove_hotkey() — by polling the X server's keymap with XQueryKeymap. It
-works without root on X11 (and on Ubuntu's "Ubuntu on Xorg" session), and
-emits the same event objects (name/event_type) HotkeyController expects.
+The Windows build uses the `keyboard` package (a low-level Win32 hook). This
+module provides the subset of its API the app uses — hook(), unhook(),
+add_hotkey(), remove_hotkey() — and emits the same event objects
+(name/event_type) HotkeyController expects.
 
-Limit: XQueryKeymap only sees the X11 keyboard state, so in a Wayland session
-global hotkeys work while XWayland/X11 windows are focused; for system-wide
-hotkey capture on Wayland use the "Ubuntu on Xorg" session (or a compositor
-with a GlobalShortcuts portal).
+Backends, in order of preference:
+  1. evdev (src/linux_input.py): reads the physical keyboards directly, so
+     hotkeys are truly global on Wayland *and* X11, exactly like Windows.
+     Needs the user in the `input` group.
+  2. X11 XQueryKeymap polling: works without extra permissions on Xorg, but
+     on a Wayland session it only sees keys while an XWayland window has
+     focus.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from src import linux_x11
+from src import linux_input, linux_x11
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ class _State:
         self.thread: threading.Thread | None = None
         self.stop_event: threading.Event | None = None
         self.warned = False
+        self.backend: str | None = None
 
 
 _state = _State()
@@ -170,16 +172,7 @@ def _poll_loop(stop_event: threading.Event) -> None:
                 log.debug("X11 keymap poll failed: %s", e)
                 linux_x11.reset_display()
                 break
-            with _state.lock:
-                _state.pressed_names = set(current)
-            removed = prev - current
-            added = current - prev
-            for name in sorted(removed):
-                _dispatch(SimpleNamespace(name=name, event_type="up"))
-            for name in sorted(added):
-                _dispatch(SimpleNamespace(name=name, event_type="down"))
-            if removed or added:
-                _update_hotkeys(current)
+            _emit_changes(prev, current)
             prev = current
             time.sleep(POLL_SECS)
     finally:
@@ -190,24 +183,86 @@ def _poll_loop(stop_event: threading.Event) -> None:
                 _state.thread = None
 
 
+def _emit_changes(prev: set[str], current: set[str]) -> None:
+    with _state.lock:
+        _state.pressed_names = set(current)
+    removed = prev - current
+    added = current - prev
+    for name in sorted(removed):
+        _dispatch(SimpleNamespace(name=name, event_type="up"))
+    for name in sorted(added):
+        _dispatch(SimpleNamespace(name=name, event_type="down"))
+    if removed or added:
+        _update_hotkeys(current)
+
+
+def _evdev_loop(stop_event: threading.Event) -> None:
+    """Global key listener on the physical keyboards (works on Wayland)."""
+    held: dict[tuple[str, int], str] = {}
+    prev: set[str] = set()
+    reader = linux_input.KeyboardReader()
+    try:
+        for path, code, is_down in reader.events(stop_event):
+            with _state.lock:
+                if not _state.hooks and not _state.hotkeys:
+                    break
+            name = linux_input.code_name(code)
+            if not name:
+                continue
+            if is_down:
+                held[(path, code)] = name
+            else:
+                held.pop((path, code), None)
+            current = set(held.values())
+            _emit_changes(prev, current)
+            prev = current
+    except Exception as e:
+        log.warning("evdev hotkey listener stopped: %s", e)
+    finally:
+        with _state.lock:
+            if _state.thread is threading.current_thread():
+                _state.pressed_names = set()
+                _state.active_hotkeys.clear()
+                _state.thread = None
+
+
+def _choose_backend() -> str:
+    if _state.backend is None:
+        if linux_input.can_read_keyboards():
+            _state.backend = "evdev"
+            log.info("Global hotkeys: reading keyboards via evdev "
+                     "(works on Wayland and X11)")
+        elif linux_x11.x11_available():
+            _state.backend = "x11"
+            log.warning("Global hotkeys: no access to /dev/input, falling back "
+                        "to X11 polling (on Wayland this only sees keys while "
+                        "an X11 window is focused). Fix: sudo usermod -aG "
+                        "input $USER, then log out and back in.")
+        else:
+            _state.backend = "none"
+    return _state.backend
+
+
 def _ensure_started_locked() -> None:
     old_stop = _state.stop_event
     if (_state.thread is not None and _state.thread.is_alive()
             and not (old_stop is not None and old_stop.is_set())):
         return
-    if not linux_x11.x11_available():
+    backend = _choose_backend()
+    if backend == "none":
         if not _state.warned:
             _state.warned = True
-            log.warning("Global hotkeys unavailable: no DISPLAY (X11) session "
-                        "detected. On Ubuntu use 'Ubuntu on Xorg' for "
-                        "system-wide hotkeys.")
+            log.warning("Global hotkeys unavailable: no access to "
+                        "/dev/input and no X11 display. Run: sudo usermod "
+                        "-aG input $USER, then log out and back in.")
         return
     # If a previous poller was told to stop but has not exited yet, start a
     # fresh thread with its own stop event; the old thread's finally only
     # clears shared state when it is still the current thread.
     stop_event = threading.Event()
     _state.stop_event = stop_event
-    thread = threading.Thread(target=_poll_loop, args=(stop_event,),
+    target = _evdev_loop if backend == "evdev" else _poll_loop
+    thread = threading.Thread(target=target, args=(stop_event,),
                               daemon=True, name="linux-hotkeys")
     _state.thread = thread
     thread.start()

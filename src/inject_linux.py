@@ -1,4 +1,4 @@
-"""Text injection for Linux desktops (X11/XWayland via XTEST, Wayland via ydotool).
+"""Text injection for Linux desktops (uinput, with ydotool/XTEST fallbacks).
 
 Public API mirrors src/inject_win.py so the rest of the app does not need to
 know which platform it runs on:
@@ -8,11 +8,12 @@ know which platform it runs on:
   * TextInjector (timeout-bounded facade used by DictationEngine)
   * copy_to_clipboard / stream_waits helpers
 
-On an X11 (or "Ubuntu on Xorg") session, typing goes through the XTEST
-extension using python-xlib, which works with every X11 and XWayland app.
-On Wayland sessions `ydotool` (if installed and its daemon is running) is
-preferred because uinput events reach native Wayland windows as well; if it
-isn't available we fall back to XTEST, which still reaches XWayland windows.
+Backends, in order of preference:
+  1. uinput (src/linux_input.py): a virtual keyboard below the display
+     server, so it types into every app on Wayland and X11 — the Linux
+     equivalent of Windows SendInput. Needs the user in the `input` group.
+  2. ydotool (Wayland, if its daemon is running).
+  3. XTEST via python-xlib (X11 and XWayland windows only).
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ import threading
 import time
 
 from src import clipboard as _clipboard
-from src import linux_x11
+from src import linux_input, linux_x11
 from src.platform_utils import app_display_name, is_wayland
 
 log = logging.getLogger(__name__)
@@ -59,6 +60,59 @@ _YDOTOOL_KEYS = {
 
 
 # ------------------------------------------------------------------ backend
+def _uinput():
+    """Shared uinput virtual keyboard, or None when unavailable."""
+    return linux_input.virtual_keyboard()
+
+
+def _uinput_type(text: str) -> bool:
+    """Type via uinput when every char exists on the (US) layout."""
+    vk = _uinput()
+    if vk is None or not linux_input.layout_is_us():
+        return False
+    try:
+        return vk.type_text(text, CHAR_DELAY_SECS)
+    except OSError as e:
+        log.warning("uinput typing failed: %s", e)
+        return False
+
+
+def _uinput_backspace(n: int) -> bool:
+    vk = _uinput()
+    if vk is None:
+        return False
+    try:
+        for _ in range(n):
+            vk.tap(linux_input.KEY_BACKSPACE)
+            time.sleep(BACKSPACE_DELAY_SECS)
+        return True
+    except OSError as e:
+        log.warning("uinput backspace failed: %s", e)
+        return False
+
+
+def _uinput_paste_key() -> bool:
+    """Shift+Insert: pastes in GTK, Qt, Chromium/Electron, Firefox, VS Code
+    *and* terminals (where Ctrl+V does not paste)."""
+    vk = _uinput()
+    if vk is None:
+        return False
+    try:
+        vk.tap(linux_input.KEY_INSERT, (linux_input.KEY_LEFTSHIFT,),
+               hold_secs=0.02)
+        return True
+    except OSError as e:
+        log.warning("uinput paste key failed: %s", e)
+        return False
+
+
+def _focus_checks_possible() -> bool:
+    """X11 can tell which window has focus; a Wayland session cannot (the
+    XWayland root only knows about X11 windows, so its 'active window' is
+    stale whenever a native Wayland app is focused)."""
+    return linux_x11.x11_available() and not is_wayland()
+
+
 def _prefer_ydotool() -> bool:
     return (is_wayland() and not _ydotool_broken
             and shutil.which("ydotool") is not None)
@@ -301,6 +355,9 @@ def _x11_ctrl_v() -> bool:
 # ----------------------------------------------------------- public helpers
 def modifiers_down() -> bool:
     """True if any Ctrl/Alt/Shift/Win key is physically held right now."""
+    held = linux_input.modifiers_down()
+    if held is not None:
+        return held
     return linux_x11.modifiers_down()
 
 
@@ -308,8 +365,9 @@ def wait_for_modifiers_up(timeout: float = RELEASE_TIMEOUT_SECS) -> bool:
     deadline = time.monotonic() + timeout
     while modifiers_down():
         if time.monotonic() >= deadline:
-            log.warning("Modifier keys still held after %.1fs; typing anyway",
-                        timeout)
+            log.warning("Modifier keys still held after %.1fs; typing anyway "
+                        "(held: %s)", timeout,
+                        linux_input.describe_held_modifiers())
             return False
         time.sleep(RELEASE_POLL_SECS)
     return True
@@ -349,7 +407,7 @@ def _restore_foreground() -> bool:
     if not _target_hwnd:
         return True
     try:
-        if not linux_x11.x11_available():
+        if not _focus_checks_possible():
             return True
         if linux_x11.active_window_id() == _target_hwnd:
             return True
@@ -370,15 +428,30 @@ def inject_text(text: str) -> bool:
     if not _restore_foreground():
         return False
     wait_for_modifiers_up()
-    if _prefer_ydotool():
+    if _type_direct(text):
+        return True
+    if _uinput() is not None:
+        # Characters the layout can't type (emoji, accents, non-US layout):
+        # paste them instead, which handles any Unicode.
+        return _paste_now(text, swap_waits(0, len(text))[1])
+    log.error("Text injection failed: no working uinput, ydotool or X11 "
+              "backend (add yourself to the 'input' group: sudo usermod "
+              "-aG input $USER, then log out and back in)")
+    return False
+
+
+def _type_direct(text: str) -> bool:
+    """Type keystrokes with the best backend; never goes via the clipboard."""
+    if _uinput_type(text):
+        return True
+    if _uinput() is None and _prefer_ydotool():
         try:
             _ydotool_type(text)
             return True
         except Exception as e:
             _mark_ydotool_broken(e)
-    if _x11_type_text(text):
-        return True
-    log.error("Text injection failed: no working X11/XTEST or ydotool backend")
+    if _uinput() is None:
+        return _x11_type_text(text)
     return False
 
 
@@ -389,6 +462,10 @@ def delete_chars(n: int) -> bool:
     if not _restore_foreground():
         return False
     wait_for_modifiers_up()
+    if _uinput_backspace(n):
+        if n > 20:
+            time.sleep(POST_DELETE_SETTLE_SECS)
+        return True
     if _prefer_ydotool():
         try:
             _ydotool_backspace(n)
@@ -423,6 +500,8 @@ def _mark_ydotool_broken(exc: Exception) -> None:
 
 
 def _ctrl_v() -> bool:
+    if _uinput_paste_key():
+        return True
     if _prefer_ydotool():
         try:
             _ydotool_ctrl_v()
@@ -436,13 +515,16 @@ def _paste_now(text: str, restore_after: float) -> bool:
     previous = _clipboard.paste()
     if not _clipboard.copy(text):
         log.warning("Clipboard copy failed; falling back to slow char-by-char retype")
-        return inject_text(text)
+        return _type_direct(text)
+    if _uinput() is not None:
+        # Shift+Insert pastes the PRIMARY selection in some terminals/X apps.
+        _clipboard.copy_primary(text)
     ok = _ctrl_v()
     if not ok:
         log.warning("Paste key injection failed; falling back to char-by-char retype")
         if previous is not None:
             _clipboard.copy(previous)
-        return inject_text(text)
+        return _type_direct(text)
     time.sleep(restore_after)
     if previous is not None:
         _clipboard.copy(previous)
@@ -472,7 +554,7 @@ def replace_text_at_caret(n_delete: int, text: str) -> str:
         time.sleep(drain)
     if not text:
         return REPLACE_OK
-    if _target_hwnd and linux_x11.x11_available():
+    if _target_hwnd and _focus_checks_possible():
         active = linux_x11.active_window_id()
         if active and active != _target_hwnd:
             log.error("Focus left the target window mid-swap (hwnd=0x%X); "

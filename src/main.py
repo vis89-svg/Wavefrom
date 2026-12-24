@@ -37,6 +37,9 @@ from src.inject import TextInjector
 from src.local_engine import LocalWhisperEngine
 from src.notify import toast as toast_win
 from src.platform_utils import IS_LINUX, IS_WINDOWS, is_wayland
+from src.platform_utils import prefer_xwayland_for_qt
+
+prefer_xwayland_for_qt()  # before any QApplication exists
 from src.single_instance import acquire as acquire_mutex
 from src.streaming import DictationEngine
 from src.transcribe import TranscriptionClient
@@ -114,10 +117,22 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
 
 
 def _cmd_dictate(args: argparse.Namespace) -> int:
-    if IS_LINUX and is_wayland():
-        log.warning("Wayland session detected. For system-wide hotkeys and "
-                    "reliable typing, log in with 'Ubuntu on Xorg'; ydotool "
-                    "can extend typing to native Wayland windows.")
+    if IS_LINUX:
+        from src import linux_input
+        problem = linux_input.permission_problem()
+        if problem:
+            log.warning("%s (session: %s)", problem,
+                        "Wayland" if is_wayland() else "X11")
+            if is_wayland():
+                # Without /dev/input + /dev/uinput, Wayland gives an app no
+                # global hotkey or typing access at all; tell the user how to
+                # fix it instead of silently doing nothing.
+                toast_win(APP_NAME, "Dictation needs keyboard access. Run: "
+                          "sudo usermod -aG input $USER  then log out and "
+                          "back in.")
+        else:
+            log.info("Kernel keyboard access OK (hotkeys via evdev, typing "
+                     "via uinput)")
     settings = load_settings()
     if args.skip_cleanup:
         settings.cleanup_model = None
@@ -161,7 +176,25 @@ def _cmd_dictate(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------- app
 def _build_pipeline(settings: Settings, api_key: str, inject: bool):
-    if settings.local_engine:
+    from src.parakeet_engine import get_engine as get_parakeet, is_parakeet
+    # With Groq switched off, nothing below may create a Groq client: speech
+    # always runs locally and there is no cleanup/fallback.
+    groq_on = bool(settings.groq_enabled)
+    if not groq_on:
+        api_key = ""
+    local_model = settings.local_model
+    if not groq_on and not settings.local_engine:
+        local_model = "parakeet-en"  # cloud engine picked but Groq is off
+    if (settings.local_engine or not groq_on) and is_parakeet(local_model):
+        # On-device Parakeet: unlimited and offline. While its model loads
+        # (or downloads on first run) Groq covers dictation if a key is set.
+        fallback = (TranscriptionClient(api_key, model=settings.whisper_model)
+                    if api_key else None)
+        transcriber = get_parakeet(local_model, fallback=fallback,
+                                   notify=toast_win if settings.toasts else None)
+        log.info("Using on-device Parakeet engine (%s)%s", local_model,
+                 "" if groq_on else "; Groq is switched off")
+    elif settings.local_engine:
         log.info("Using LOCAL Whisper engine (%s) — offline mode", settings.local_model)
         transcriber = LocalWhisperEngine(settings.local_model,
                                          vad_filter=settings.vad_filter)
@@ -169,7 +202,9 @@ def _build_pipeline(settings: Settings, api_key: str, inject: bool):
         transcriber = TranscriptionClient(api_key, model=settings.whisper_model)
 
     cleaner = None
-    if settings.cleanup_model and not settings.local_engine:
+    # Cleanup is one Groq call per dictation, so it stays available with a
+    # local engine whenever an API key is configured.
+    if settings.cleanup_model and api_key:
         cleaner = CleanupClient(api_key, model=settings.cleanup_model,
                                 mode=settings.cleanup_mode,
                                 glossary=settings.glossary,
@@ -470,7 +505,7 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
     if transcriber is None:
         return 1
     log.info("Pipeline ready; building engine...")
-    if not settings.local_engine:
+    if settings.use_cloud:
         from src.streaming import warm_up_transcriber
         warm_up_transcriber(transcriber)
 
@@ -491,6 +526,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
     engine.on_history_update = history_bridge.updated.emit
     if overlay:
         overlay.set_polish_callback(engine.polish)
+        # Polish rewrites text with a Groq LLM: hide it when Groq is off.
+        overlay.set_polish_available(bool(cleaner))
         overlay.set_send_callback(engine.send)
         overlay.set_clipboard_callback(engine.copy_to_clipboard)
         overlay.set_stop_callback(engine.stop)
@@ -522,6 +559,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         for f in fields(Settings):
             setattr(settings, f.name, getattr(new_settings, f.name))
         refresh_clients()
+        if dash_page is not None:
+            dash_page.set_groq_enabled(new_settings.groq_enabled)
         apply_autostart(new_settings)
         log.info("Settings saved: hold=%s live=%s",
                  new_settings.hotkey, new_settings.live_hotkey)
@@ -534,18 +573,20 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         client, and every transcription kept failing with the old empty key
         until the app was restarted.
         """
-        if settings.local_engine:
-            engine.set_cleaner_mode(bool(settings.cleanup_model))
-            return
-        key = get_api_key()
-        if not key:
+        key = (get_api_key() or "") if settings.groq_enabled else ""
+        if settings.use_cloud and not key:
             engine.set_cleaner_mode(False)
             return
         new_transcriber, new_cleaner, _ = _build_pipeline(settings, key, inject=False)
         engine.set_clients(new_transcriber, new_cleaner)
-        from src.streaming import warm_up_transcriber
-        warm_up_transcriber(new_transcriber)
-        log.info("API clients rebuilt with the saved key")
+        if overlay is not None:
+            overlay.set_polish_available(bool(new_cleaner))
+        if settings.use_cloud:
+            from src.streaming import warm_up_transcriber
+            warm_up_transcriber(new_transcriber)
+        log.info("Speech engine set: %s", "Groq cloud" if settings.use_cloud
+                 else "on-device " + getattr(new_transcriber, "_model_key",
+                                             settings.local_model))
 
     def apply_autostart(s: Settings) -> None:
         try:
@@ -624,6 +665,7 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
 
     # Main app shell window (History + Settings pages)
     main_win = None
+    dash_page = None
     try:
         from src.ui.dashboard_page import DashboardPage
         from src.ui.history_page import HistoryPage
@@ -632,6 +674,7 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         hist_page = HistoryPage()
         settings_page = SettingsPage(settings, on_save=on_settings_saved)
         dash_page = DashboardPage(display_name=display_name)
+        dash_page.set_groq_enabled(settings.groq_enabled)
         main_win = MainWindow(hist_page, settings_page,
                               display_name=display_name,
                               dashboard_page=dash_page)
@@ -646,7 +689,7 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
 
     # First run (no key yet): walk the user through getting one and trying it.
     setup_win = None
-    if not settings.local_engine and not get_api_key():
+    if settings.use_cloud and not get_api_key():
         try:
             from src.ui.setup_window import SetupWindow
             setup_win = SetupWindow(settings.hotkey, on_key_saved=refresh_clients)

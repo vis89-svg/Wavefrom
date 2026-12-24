@@ -7,7 +7,7 @@ from dataclasses import asdict
 from tkinter import messagebox, ttk
 
 from src.config import DEFAULT_CLEANUP_MODEL
-from src.platform_utils import IS_WINDOWS
+from src.platform_utils import IS_WINDOWS, hotkey_conflict, normalize_hotkey
 from src.version import APP_NAME
 
 log = logging.getLogger(__name__)
@@ -29,13 +29,12 @@ HOTKEY_CONFLICTS = {
 
 
 def _normalize_hotkey(hotkey: str) -> str:
-    return "+".join(sorted(p.strip() for p in hotkey.split("+") if p.strip()))
+    return normalize_hotkey(hotkey)
 
 
 def _hotkey_conflict(hotkey: str) -> str | None:
     """Return a description of the app/OS shortcut `hotkey` collides with."""
-    norm = _normalize_hotkey(hotkey)
-    return HOTKEY_CONFLICTS.get(norm)
+    return hotkey_conflict(hotkey, HOTKEY_CONFLICTS)
 
 
 def show_settings_dialog(settings, on_save=None) -> bool:
@@ -56,7 +55,7 @@ def show_settings_dialog(settings, on_save=None) -> bool:
 
     hotkey_var = tk.StringVar(value=settings.hotkey)
     live_hotkey_var = tk.StringVar(
-        value=getattr(settings, "live_hotkey", "ctrl+alt+d"))
+        value=getattr(settings, "live_hotkey", "alt+a"))
     lang_var = tk.StringVar(value=settings.language or "")
     glossary_var = tk.StringVar(value=", ".join(settings.glossary))
     cleanup_mode_var = tk.StringVar(
@@ -82,7 +81,7 @@ def show_settings_dialog(settings, on_save=None) -> bool:
         row=row, column=0, columnspan=2, sticky="w", padx=(8, 0))
     row += 1
 
-    field(row, "Live hotkey (e.g. ctrl+alt+d)",
+    field(row, "Live hotkey (e.g. alt+a)",
           ttk.Entry(frm, textvariable=live_hotkey_var, width=30))
     ttk.Label(frm, text="Tap once (don't hold), then speak — types live as you talk").grid(
         row=row, column=0, columnspan=2, sticky="w", padx=(8, 0))

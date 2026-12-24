@@ -9,3 +9,4 @@ PySide6>=6.7
 Pillow>=10.0.0
 sentry-sdk>=2.0.0
 pyperclip>=1.8.0
+sherpa-onnx>=1.12.0  # on-device Parakeet speech engine

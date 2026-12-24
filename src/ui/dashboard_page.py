@@ -253,6 +253,7 @@ class DashboardPage(QWidget):
         row.setSpacing(12)
         apps_panel, self._apps_lay = _panel("Top apps")
         usage_panel, self._usage_lay = _panel("Groq usage today")
+        self._usage_panel = usage_panel
         row.addWidget(apps_panel, stretch=1)
         row.addWidget(usage_panel, stretch=1)
         lay.addLayout(row)
@@ -260,6 +261,10 @@ class DashboardPage(QWidget):
         lay.addStretch()
 
     # ── data ────────────────────────────────────────────────────────────
+    def set_groq_enabled(self, enabled: bool) -> None:
+        """The Groq usage card only means something while Groq is on."""
+        self._usage_panel.setVisible(bool(enabled))
+
     def refresh(self) -> None:
         from src import history, usage
         try:

@@ -1209,3 +1209,38 @@ def test_truncated_full_pass_falls_back_to_slices():
     assert engine._pick_final(full, raw) == full  # close enough: keep full pass
     assert engine._pick_final("", raw) == raw
     assert engine._pick_final("hi there", "hi") == "hi there"  # short: no check
+
+
+def test_live_slice_waits_for_modifier_release_without_blocking(monkeypatch):
+    # A held modifier (e.g. Alt from Alt+A) must not stall the worker: the
+    # slice text is held and typed together with the next slice.
+    import src.streaming as streaming
+    injector = FakeInjector()
+    engine = make_engine(FakeTranscriber(["hello there", "hello there general kenobi"]),
+                         injector)
+    engine._config.mode = "tap"
+    engine._mode = "tap"
+    held = {"on": True}
+    monkeypatch.setattr(streaming, "_modifiers_held", lambda: held["on"])
+
+    engine._process_slice(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
+    assert injector.parts == [] and engine._live_pending.strip() == "hello there"
+    assert engine._typed_text == ""
+
+    held["on"] = False
+    engine._process_slice(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
+    assert injector.typed.strip() == "hello there general kenobi"
+    assert engine._typed_text.strip() == "hello there general kenobi"
+    assert engine._live_pending == ""
+
+
+def test_local_mode_follows_the_transcriber():
+    # Groq-only request options must never reach an on-device engine, even
+    # when it was swapped in at runtime from Settings.
+    class Local(FakeTranscriber):
+        is_local = True
+
+    engine = make_engine(FakeTranscriber(["x"]))
+    assert not engine._local
+    engine.set_clients(Local(["x"]), None)
+    assert engine._local

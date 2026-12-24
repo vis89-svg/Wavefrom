@@ -20,17 +20,24 @@ _TIMEOUT_SECS = 3
 
 
 def _run(cmd, text: str | None = None) -> tuple[bool, str]:
+    # Copy tools (wl-copy, xclip, xsel) fork a background process that keeps
+    # serving the selection. If we captured its stdout/stderr, that child
+    # would hold the pipes open and every copy would block until the timeout,
+    # so copies send output to /dev/null instead.
+    copying = text is not None
+    out = subprocess.DEVNULL if copying else subprocess.PIPE
     try:
         res = subprocess.run(
             cmd,
             input=text,
-            capture_output=True,
+            stdout=out,
+            stderr=out,
             text=True,
             timeout=_TIMEOUT_SECS,
             check=False,
         )
         if res.returncode == 0:
-            return True, res.stdout
+            return True, res.stdout or ""
         log.debug("clipboard command %s exited %s: %s",
                   cmd[0], res.returncode, (res.stderr or "").strip())
     except Exception as e:
@@ -92,6 +99,27 @@ def copy(text: str) -> bool:
     except Exception as e:
         log.warning("Clipboard copy failed: %s", e)
         return False
+
+
+def copy_primary(text: str) -> bool:
+    """Best-effort: also set the PRIMARY selection (Linux only), which some
+    terminals paste on Shift+Insert. Never restored; it is the 'last
+    selected text' buffer, not the user's clipboard."""
+    if not IS_LINUX:
+        return False
+    if is_wayland() and shutil.which("wl-copy"):
+        ok, _ = _run(["wl-copy", "--primary"], text=text)
+        if ok:
+            return True
+    if shutil.which("xclip"):
+        ok, _ = _run(["xclip", "-selection", "primary"], text=text)
+        if ok:
+            return True
+    if shutil.which("xsel"):
+        ok, _ = _run(["xsel", "--primary", "--input"], text=text)
+        if ok:
+            return True
+    return False
 
 
 def paste() -> str | None:

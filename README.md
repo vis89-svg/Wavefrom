@@ -1,11 +1,12 @@
 # Waveform
 
-A free push-to-talk dictation app for Windows and Ubuntu/Linux: hold a hotkey, speak, release — your words appear as clean, correctly punctuated text wherever your cursor is. Built on Groq's free-tier Whisper + LLM APIs instead of a paid subscription.
+A free push-to-talk dictation app for Windows and Ubuntu/Linux: hold a hotkey, speak, release — your words appear as clean, correctly punctuated text wherever your cursor is. Speech recognition runs on your own computer with NVIDIA's Parakeet model (unlimited and offline, no API key needed); Groq's Whisper and LLM APIs remain available for the cloud engine and AI cleanup.
 
 ## Features
 
+- **On-device speech engine (default)**: NVIDIA Parakeet TDT 0.6B, run through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with a Silero voice-activity gate so silence never turns into text. The model downloads once on first launch (~480 MB) to `~/.local/share/waveform/models` (Linux) or `%LOCALAPPDATA%\Waveform\models` (Windows), and Groq covers dictation until it's ready. On a 4-thread laptop CPU, 7 s of speech decodes in about 1.2 s. Switch engines in **Settings → Recognition → Speech engine**. Groq's free tier is now capped at 100 requests a day, which live typing uses up within minutes.
 - **Real-time streaming transcription** — text appears as you speak, not after you stop.
-- **Two modes**: hold-to-talk (`ctrl+win` by default) or tap-to-toggle live typing (`ctrl+alt+d`).
+- **Two modes**: hold-to-talk (`ctrl+win` by default) or tap-to-toggle live typing (`alt+a`).
 - **AI cleanup** — removes filler words, fixes grammar/punctuation, corrects obvious mis-transcriptions, while never inventing or dropping content you actually said.
 - **On-demand Polish** — a stronger editorial pass (via the floating review panel) for a final grammar/flow polish, with Send-to-cursor and copy-to-clipboard.
 - **Accuracy safeguards** — a second, independent decode cross-checks longer dictations and an LLM adjudicates any disagreement; a hallucination-phrase filter drops Whisper's known "stock phrase on silence" artifacts (e.g. "thanks for watching").
@@ -60,7 +61,7 @@ python3 -m pip install pyinstaller
 bash packaging/linux/build_deb.sh      # produces dist/Waveform_<version>_amd64.deb
 ```
 
-- **Hotkeys**: `ctrl+win` (hold-to-talk) and `ctrl+alt+d` (tap-to-toggle) work globally on X11/Xorg without root; remap them in Settings as on Windows.
+- **Hotkeys & typing**: `ctrl+win` (hold-to-talk) and `alt+a` (tap-to-toggle) work globally in every app, on both Wayland and Xorg, just like on Windows. Waveform reads the keyboard from `/dev/input` and types through a `/dev/uinput` virtual keyboard, which needs your user in the `input` group. The `.deb` adds you automatically; otherwise run `sudo usermod -aG input $USER`, then log out and back in. Remap the hotkeys in Settings as on Windows.
 - **Clipboard**: install `xclip` or `xsel` on Xorg, or `wl-clipboard` on Wayland (`sudo apt install wl-clipboard`).
 - **Notifications**: uses `notify-send` from `libnotify-bin` when available.
 - **Autostart**: the Settings toggle writes `~/.config/autostart/waveform.desktop` (XDG autostart).
@@ -68,11 +69,9 @@ bash packaging/linux/build_deb.sh      # produces dist/Waveform_<version>_amd64.
 
 ### Wayland note
 
-Ubuntu's default Wayland session has limitations because Wayland does not expose a global keyboard hook or permit synthetic input across arbitrary apps:
+Wayland gives ordinary apps no global keyboard hook or synthetic input, so Waveform works at the kernel level instead (evdev + uinput, the same mechanism as `ydotool`). Once you're in the `input` group, hotkeys and typing work in native Wayland apps, XWayland apps and terminals, with no need to switch to "Ubuntu on Xorg". Text is pasted with Shift+Insert, which also works in terminals. Characters that your layout can't type (emoji, accents, non-US layouts) are pasted rather than typed.
 
-- XTEST (used by this app) can type into windows running through XWayland, and the X11 hotkey poller works while an XWayland app has focus.
-- For typing into native Wayland apps, install `ydotool` (`sudo apt install ydotool`) and make sure its daemon is running; the app prefers `ydotool` automatically when available.
-- For system-wide hotkeys and reliable text injection across all apps, log in with **Ubuntu on Xorg**.
+Without `input` group access the app falls back to X11 polling and XTEST, which on Wayland only reach XWayland windows.
 
 ### Tests on Linux
 
@@ -86,7 +85,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest tests/
 | Action | Hotkey |
 |---|---|
 | Hold-to-talk (types once, cleaned, on release) | `ctrl+win` |
-| Tap-to-toggle live typing | `ctrl+alt+d` |
+| Tap-to-toggle live typing | `alt+a` |
 
 Both hotkeys are remappable in Settings. After a dictation finishes, a small review panel lets you Polish, Send, or copy the result.
 

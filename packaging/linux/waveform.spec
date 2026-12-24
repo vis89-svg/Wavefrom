@@ -8,6 +8,12 @@ The Windows spec stays in dictation.spec untouched.
 from pathlib import Path
 import os
 
+from PyInstaller.utils.hooks import collect_all
+
+# On-device Parakeet engine: sherpa-onnx ships its own native libraries
+# (onnxruntime, the sherpa C++ core) that PyInstaller must copy verbatim.
+_sherpa_datas, _sherpa_bins, _sherpa_hidden = collect_all("sherpa_onnx")
+
 ROOT = Path(os.environ.get("WAVEFORM_ROOT", Path(SPECPATH).resolve().parents[2])).resolve()
 
 datas = [
@@ -21,8 +27,8 @@ for font in sorted((ROOT / "assets" / "fonts").iterdir()):
 a = Analysis(
     [str(ROOT / "src" / "main.py")],
     pathex=[str(ROOT)],
-    binaries=[],
-    datas=datas,
+    binaries=_sherpa_bins,
+    datas=datas + _sherpa_datas,
     hiddenimports=[
         "PySide6.QtCore",
         "PySide6.QtGui",
@@ -40,6 +46,8 @@ a = Analysis(
         "sounddevice",
         "numpy",
         "PIL",
+        "src.parakeet_engine",
+        *_sherpa_hidden,
     ],
     hookspath=[],
     hooksconfig={},
