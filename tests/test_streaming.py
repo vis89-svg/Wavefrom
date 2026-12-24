@@ -113,6 +113,7 @@ def test_worker_slices_merge_and_type():
         "hello world",
         "world this is streaming",
         "this is streaming dictation",
+        "hello world this is streaming dictation",   # full pass
     ])
     injector = FakeInjector()
     engine = make_engine(transcriber, injector)
@@ -128,8 +129,8 @@ def test_worker_slices_merge_and_type():
 
     assert engine._committed == ["hello", "world", "this", "is", "streaming", "dictation"]
     typed = injector.typed
-    assert "hello world this is streaming dictation" in typed
-    assert typed.endswith(".")
+    # Hold mode: the checked text is typed once, already final.
+    assert injector.parts == ["Hello world this is streaming dictation."]
 
 
 def test_finalize_full_audio_merges_missed_content():
@@ -150,8 +151,10 @@ def test_finalize_full_audio_merges_missed_content():
     engine._worker.join(timeout=5)
 
     assert "this is streaming" in engine.status.committed_text
-    assert "hello world this is streaming goodbye." == engine.status.committed_text
-    assert injector.deleted > 0
+    assert "Hello world this is streaming goodbye." == engine.status.committed_text
+    # Typed once, already complete: nothing to delete and retype.
+    assert injector.parts == ["Hello world this is streaming goodbye."]
+    assert injector.deleted == 0
 
 
 def test_finalize_cleanup_replaces_text():
@@ -208,9 +211,9 @@ def test_finalize_full_pass_runs_before_pre_type():
 
     # The full-audio pass runs BEFORE the pre-type, so the first (and only)
     # text typed already contains what the slices missed: no correction.
-    assert injector.parts == ["hello world this is streaming farewell."]
+    assert injector.parts == ["Hello world this is streaming farewell."]
     assert injector.deleted == 0
-    assert engine.status.committed_text == "hello world this is streaming farewell."
+    assert engine.status.committed_text == "Hello world this is streaming farewell."
 
 
 def test_slice_failure_records_error_and_notifies():
@@ -273,7 +276,7 @@ def test_chunked_final_union_recovers_dropped_sentence():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert engine.status.committed_text == "hello world this is a test goodbye world."
+    assert engine.status.committed_text == "Hello world this is a test goodbye world."
 
 
 def test_full_audio_is_one_call_with_final_model():
@@ -289,7 +292,7 @@ def test_full_audio_is_one_call_with_final_model():
     assert len(transcriber.calls) == 1
     assert transcriber.kwargs[0]["model"] == "whisper-large-v3"
     assert transcriber.kwargs[0]["temperature"] == 0.0
-    assert engine.status.committed_text == "hello world this is a test goodbye."
+    assert engine.status.committed_text == "Hello world this is a test goodbye."
 
 
 def test_short_recording_still_gets_full_pass():
@@ -304,7 +307,7 @@ def test_short_recording_still_gets_full_pass():
     engine._worker.join(timeout=5)
 
     assert len(transcriber.calls) == 2
-    assert engine.status.committed_text == "hello world."
+    assert engine.status.committed_text == "Hello world."
 
 
 def test_trim_silence_keeps_speech_with_padding():
@@ -638,9 +641,9 @@ def test_two_dictations_do_not_contaminate_each_other():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
     assert " ".join(engine._committed) == "second session"
-    assert engine.status.committed_text == "second session."
+    assert engine.status.committed_text == "Second session."
     assert "first" not in engine.status.committed_text
-    assert "session" not in engine.status.committed_text.replace("second session", "")
+    assert "session" not in engine.status.committed_text.replace("Second session", "")
 
 
 def test_prompt_echo_slice_is_not_retyped():
@@ -710,7 +713,7 @@ def test_full_audio_chunk_trailing_echo_is_stripped():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert engine.status.committed_text == "we go to the store every day."
+    assert engine.status.committed_text == "We go to the store every day."
     assert "we go to the store every day we go to the store" not in (
         engine.status.committed_text)
 
@@ -728,7 +731,7 @@ def test_final_strips_trailing_echo_from_slice_text():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert engine.status.committed_text == "we go to the store every day."
+    assert engine.status.committed_text == "We go to the store every day."
 
 
 def test_final_collapses_adjacent_loop():
@@ -742,7 +745,7 @@ def test_final_collapses_adjacent_loop():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert engine.status.committed_text == "the end is near."
+    assert engine.status.committed_text == "The end is near."
 
 
 def test_modifiers_held_defer_partials_then_final_diff_types_missing_tail():
@@ -751,7 +754,8 @@ def test_modifiers_held_defer_partials_then_final_diff_types_missing_tail():
     # what was actually typed; the final diff must type everything missing.
     # (Old code updated _typed_text even when typing was skipped, so the final
     # diff saw no difference and the dictation was lost entirely.)
-    transcriber = FakeTranscriber(["hello world", "this is dictation"])
+    transcriber = FakeTranscriber(["hello world", "this is dictation",
+                                   "hello world this is dictation"])  # full pass
     injector = FakeInjector()
     engine = make_engine(transcriber, injector)
 
@@ -770,8 +774,7 @@ def test_modifiers_held_defer_partials_then_final_diff_types_missing_tail():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert "hello world this is dictation" in injector.typed
-    assert injector.typed.endswith(".")
+    assert injector.parts == ["Hello world this is dictation."]
 
 
 def test_glossary_words_in_speech_are_not_dropped_as_echo():
@@ -822,10 +825,9 @@ def test_start_refused_while_busy():
     engine._worker.join(timeout=5)
 
 
-def test_finalize_early_types_raw_then_period_diff():
-    # Hold-mode deferral leaves _typed_text empty; finalize must type the raw
-    # text immediately (verbatim, no period) and let the final diff add the
-    # period instead of waiting for the expensive pass.
+def test_finalize_hold_mode_types_checked_text_once():
+    # Hold-mode deferral leaves _typed_text empty; finalize runs the full
+    # pass first and types the final text once -- no draft, no retype.
     transcriber = FakeTranscriber(["hello world"])  # full pass agrees
     injector = FakeInjector()
     engine = make_engine(transcriber, injector)
@@ -835,8 +837,9 @@ def test_finalize_early_types_raw_then_period_diff():
     wav = _to_wav(np.zeros(16000, dtype=np.int16), 16000)
     engine._finalize(wav)
 
-    assert injector.parts == ["hello world", "."]
-    assert engine.status.committed_text == "hello world."
+    assert injector.parts == ["Hello world."]
+    assert injector.deleted == 0
+    assert engine.status.committed_text == "Hello world."
 
 
 def test_finalize_early_type_then_cleanup_refines():
@@ -914,7 +917,7 @@ def test_hold_mode_post_release_slice_is_deferred_not_live_typed():
     engine._slice_q.put(None)
     engine._worker.join(timeout=5)
 
-    assert injector.parts == ["hello world this is a test", "."]
+    assert injector.parts == ["Hello world this is a test."]
 
 
 def test_tap_mode_typed_text_tracks_actual_screen_text():
@@ -1244,3 +1247,48 @@ def test_local_mode_follows_the_transcriber():
     assert not engine._local
     engine.set_clients(Local(["x"]), None)
     assert engine._local
+
+
+def test_quick_finish_skips_recheck_and_result_box():
+    # "Check and fix after speaking" off: hold mode types what the live
+    # pieces heard (with the local rules) once; no full pass at all.
+    transcriber = FakeTranscriber(["SHOULD NOT BE USED"])
+    injector = FakeInjector()
+    engine = make_engine(transcriber, injector)
+    engine._config.post_process = False
+    engine._committed = ["uh", "hello", "hello", "world"]
+    engine._typed_text = ""
+
+    engine._finalize(_to_wav(np.zeros(16000, dtype=np.int16), 16000))
+
+    assert transcriber.calls == []
+    assert injector.parts == ["Hello world."]
+    assert engine.status.committed_text == "Hello world."
+
+
+def test_quick_finish_live_mode_types_only_pending_text():
+    transcriber = FakeTranscriber(["unused"])
+    injector = FakeInjector()
+    engine = make_engine(transcriber, injector)
+    engine._config.post_process = False
+    engine._mode = "tap"
+    engine._committed = ["hello", "world", "again"]
+    engine._typed_text = "hello world"
+    engine._live_pending = "again"
+
+    engine._finalize(_to_wav(np.zeros(16000, dtype=np.int16), 16000))
+
+    assert transcriber.calls == []
+    assert injector.parts == [" again"]
+    assert engine.status.committed_text == "hello world again"
+
+
+def test_live_slice_drops_filler_sounds_before_typing():
+    transcriber = FakeTranscriber(["um hello world"])
+    injector = FakeInjector()
+    engine = make_engine(transcriber, injector)
+    engine._config.mode = "tap"
+    engine._mode = "tap"
+    engine._process_slice(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
+    assert injector.parts == ["hello world"]
+    assert engine._typed_text == "hello world"

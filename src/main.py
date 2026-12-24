@@ -30,7 +30,8 @@ except ImportError:
     _HAS_SENTRY = False
 
 from src.cleanup import CleanupClient
-from src.config import (ENV_PATH, LOGS_DIR, Settings, autostart_enabled, autostart_set,
+from src.config import (DEFAULT_CLEANUP_MODEL, ENV_PATH, LOGS_DIR, Settings,
+                        autostart_enabled, autostart_set,
                         get_api_key, load_settings, validate)
 from src.hotkey_backend import keyboard
 from src.inject import TextInjector
@@ -191,6 +192,7 @@ def _build_pipeline(settings: Settings, api_key: str, inject: bool):
         fallback = (TranscriptionClient(api_key, model=settings.whisper_model)
                     if api_key else None)
         transcriber = get_parakeet(local_model, fallback=fallback,
+                                   hotwords=settings.glossary or (),
                                    notify=toast_win if settings.toasts else None)
         log.info("Using on-device Parakeet engine (%s)%s", local_model,
                  "" if groq_on else "; Groq is switched off")
@@ -204,8 +206,11 @@ def _build_pipeline(settings: Settings, api_key: str, inject: bool):
     cleaner = None
     # Cleanup is one Groq call per dictation, so it stays available with a
     # local engine whenever an API key is configured.
-    if settings.cleanup_model and api_key:
-        cleaner = CleanupClient(api_key, model=settings.cleanup_model,
+    # Built whenever Groq is usable: the Polish button needs it even when
+    # automatic cleanup (settings.cleanup_model) is off.
+    if api_key:
+        cleaner = CleanupClient(api_key, model=settings.cleanup_model
+                                or DEFAULT_CLEANUP_MODEL,
                                 mode=settings.cleanup_mode,
                                 glossary=settings.glossary,
                                 correction_map=settings.correction_map)
@@ -671,7 +676,20 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         from src.ui.history_page import HistoryPage
         from src.ui.settings_page import SettingsPage
         from src.ui.main_window import MainWindow
-        hist_page = HistoryPage()
+        def learn_fixes(fixes) -> None:
+            """History > Edit: remember the user's word fixes."""
+            merged = dict(settings.correction_map or {})
+            for wrong, right in fixes:
+                merged[wrong] = right
+            settings.correction_map = merged
+            from src.config import save_settings
+            save_settings(settings)
+            if settings_page is not None:
+                settings_page.set_word_fixes(merged)
+            log.info("Learned %d word fix(es) from an edit", len(fixes))
+
+        settings_page = None
+        hist_page = HistoryPage(on_learn=learn_fixes)
         settings_page = SettingsPage(settings, on_save=on_settings_saved)
         dash_page = DashboardPage(display_name=display_name)
         dash_page.set_groq_enabled(settings.groq_enabled)

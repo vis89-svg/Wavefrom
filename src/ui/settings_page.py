@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -66,12 +67,12 @@ QWidget#settingsPage, QWidget#settingsBody {{ background-color: {T.BG}; }}
 QFrame#group {{ background: {T.SURFACE}; border-radius: 12px; }}
 QFrame#divider {{ background: #1f1f1f; border: none; }}
 QLabel {{ background: transparent; }}
-QLineEdit, QComboBox {{
+QLineEdit, QComboBox, QPlainTextEdit {{
     background: #1a1a1a; color: {T.TEXT}; border: 1px solid #262626;
     border-radius: 7px; padding: 5px 10px; font: 13px '{T.SANS}';
     selection-background-color: {T.ACCENT};
 }}
-QLineEdit:focus, QComboBox:focus {{ border: 1px solid {T.ACCENT}; }}
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {T.ACCENT}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
     background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BORDER};
@@ -209,6 +210,35 @@ class SettingsPage(QWidget):
         self._row(rows, "Live preview interval", self._slice_edit,
                   "Seconds between live updates (2–6). Lower is snappier.", 70)
 
+        # ── Text cleanup (on this computer) ──────────────────────────────
+        rows = self._group(lay, "Text cleanup")
+        self._post_chk = ToggleSwitch(bool(getattr(s, "post_process", True)), T.ACCENT)
+        self._row(rows, "Check and fix after speaking", self._post_chk,
+                  "On: when you stop, the whole recording is checked again for "
+                  "missed words (a few seconds). Off: the text you see while "
+                  "speaking is final, instantly — but about 1 in 8 words can "
+                  "be missed and there is no result box.")
+        self._filler_combo = QComboBox()
+        self._filler_choices = [
+            ("Off", "off"),
+            ("Light: uh, um, repeated words", "light"),
+            ("Strong: also filler \"you know\" / \"like\"", "strong"),
+        ]
+        for label, _v in self._filler_choices:
+            self._filler_combo.addItem(label)
+        level = getattr(s, "filler_level", "light")
+        self._filler_combo.setCurrentIndex(
+            next((i for i, (_l, v) in enumerate(self._filler_choices) if v == level), 1))
+        self._row(rows, "Remove filler words", self._filler_combo,
+                  "Runs instantly on this computer and never changes your real words", 300)
+        from src.text_rules import format_fixes
+        self._fixes_edit = QPlainTextEdit(format_fixes(getattr(s, "correction_map", {})))
+        self._fixes_edit.setPlaceholderText("GOG -> Groq\ndetention -> dictation")
+        self._fixes_edit.setFixedHeight(96)
+        self._row(rows, "Word fixes", self._fixes_edit,
+                  "One per line: heard -> meant. Also learned when you fix a "
+                  "word in History (Edit).", 300)
+
         # ── Groq (optional cloud features) ───────────────────────────────
         rows = self._group(lay, "Groq cloud")
         self._groq_chk = ToggleSwitch(bool(getattr(s, "groq_enabled", False)), T.ACCENT)
@@ -228,7 +258,8 @@ class SettingsPage(QWidget):
         if idx >= 0:
             self._cleanup_combo.setCurrentIndex(idx)
         self._row(rows, "Cleanup mode", self._cleanup_combo,
-                  "How much the text is tidied after you speak", 170)
+                  "AI cleanup of every dictation (uses 1 Groq request each). "
+                  "off = Groq is only used when you press Polish.", 170)
         self._polish_combo = QComboBox()
         self._polish_combo.addItems([
             "openai/gpt-oss-120b",
@@ -278,6 +309,13 @@ class SettingsPage(QWidget):
 
         scroll.setWidget(container)
         outer.addWidget(scroll, stretch=1)
+
+    def set_word_fixes(self, corrections: dict) -> None:
+        """Show fixes learned elsewhere (History > Edit), so a later Save
+        here doesn't drop them."""
+        from src.text_rules import format_fixes
+        self._settings.correction_map = dict(corrections)
+        self._fixes_edit.setPlainText(format_fixes(corrections))
 
     def _apply_groq_visibility(self, on: bool) -> None:
         """Groq off: hide its sections and the Groq engine choice."""
@@ -350,6 +388,7 @@ class SettingsPage(QWidget):
                 "Slice length must be a number from 2 to 6.")
             return
 
+        from src.text_rules import parse_fixes
         cleanup_mode = self._cleanup_combo.currentText()
         _label, use_local, local_model = self._engine_choices[
             self._engine_combo.currentIndex()]
@@ -374,8 +413,11 @@ class SettingsPage(QWidget):
                               if cleanup_mode != "off" else None),
             "cleanup_mode": (cleanup_mode
                              if cleanup_mode != "off" else "correcting"),
-            "polish_model": (self._polish_combo.currentText()
-                             if cleanup_mode != "off" else None),
+            "polish_model": self._polish_combo.currentText(),
+            "post_process": self._post_chk.isChecked(),
+            "filler_level": self._filler_choices[
+                self._filler_combo.currentIndex()][1],
+            "correction_map": parse_fixes(self._fixes_edit.toPlainText()),
             "autostart": self._autostart_chk.isChecked(),
             "overlay": self._overlay_chk.isChecked(),
             "app_tone": self._tone_chk.isChecked(),

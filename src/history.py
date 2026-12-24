@@ -105,6 +105,20 @@ def delete(entry_id: int) -> None:
         log.warning("History delete failed: %s", e)
 
 
+def update_text(entry_id: int, text: str) -> None:
+    """Replace a dictation's text (the user corrected it in History)."""
+    if not text or not text.strip():
+        return
+    try:
+        conn = _conn()
+        conn.execute("UPDATE dictations SET text = ? WHERE id = ?",
+                     (text.strip(), entry_id))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.warning("History update failed: %s", e)
+
+
 def clear() -> None:
     """Delete all history entries."""
     try:

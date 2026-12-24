@@ -45,7 +45,7 @@ ENV_PATH = BASE_DIR / ".env"
 DEFAULT_WHISPER_MODEL = "whisper-large-v3-turbo"
 DEFAULT_CLEANUP_MODEL = "openai/gpt-oss-120b"
 DEFAULT_FINAL_MODEL = "whisper-large-v3"  # whole-recording pass on release
-SETTINGS_VERSION = 5
+SETTINGS_VERSION = 6
 DEFAULT_SAMPLE_RATE = 16000
 
 KEYRING_SERVICE = "Waveform"
@@ -99,6 +99,13 @@ class Settings:
     # Polish button. Off by default: Waveform runs fully on this computer.
     # The Groq code stays in place; turning this on restores it all.
     groq_enabled: bool = False
+    # "Check and fix after speaking": re-transcribe the whole recording when
+    # a dictation ends (finds words the live pieces missed) and show the
+    # result box. Off = what was heard live is final, instantly.
+    post_process: bool = True
+    # Local, rule-based cleanup (src/text_rules.py): off | light | strong.
+    # light: uh/um/hmm + stutters; strong: also filler "you know"/"like".
+    filler_level: str = "light"
 
     @property
     def use_cloud(self) -> bool:
@@ -150,6 +157,18 @@ def load_settings() -> Settings:
             save_settings(s)
         except Exception as e:
             log.debug("settings migration save failed: %s", e)
+    if data and int(data.get("version", 0) or 0) < 6:
+        # v6: Groq AI cleanup no longer runs on every dictation by default;
+        # Groq is used by the Polish button. (Cleanup can be turned back on
+        # in Settings > AI cleanup.)
+        s.cleanup_model = None
+        s.version = SETTINGS_VERSION
+        try:
+            save_settings(s)
+        except Exception as e:
+            log.debug("settings migration save failed: %s", e)
+    if s.filler_level not in ("off", "light", "strong"):
+        s.filler_level = "light"
     return s
 
 

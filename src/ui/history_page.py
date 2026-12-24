@@ -16,7 +16,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
+    QDialog,
+    QDialogButtonBox,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -69,11 +72,13 @@ def day_label(d: date, today: date | None = None) -> str:
 class _Card(QFrame):
     """One dictation: time + text, expandable, hover actions."""
 
-    def __init__(self, entry: dict, on_delete, parent: QWidget | None = None) -> None:
+    def __init__(self, entry: dict, on_delete, on_edit=None,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("card")
         self._entry = entry
         self._on_delete = on_delete
+        self._on_edit = on_edit
         self._expanded = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -91,6 +96,9 @@ class _Card(QFrame):
         self._copy_btn = self._action("Copy", "Copy to clipboard", self._copy, "copy")
         self._del_btn = self._action("Delete", "Delete this dictation",
                                      self._delete, "trash")
+        self._edit_btn = self._action("Edit", "Fix words; Waveform learns the "
+                                      "fixes for next time", self._edit, "pencil")
+        top.addWidget(self._edit_btn)
         top.addWidget(self._copy_btn)
         top.addWidget(self._del_btn)
         lay.addLayout(top)
@@ -135,11 +143,13 @@ class _Card(QFrame):
         super().mouseReleaseEvent(event)
 
     def enterEvent(self, event) -> None:  # noqa: N802
+        self._edit_btn.setVisible(self._on_edit is not None)
         self._copy_btn.show()
         self._del_btn.show()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
+        self._edit_btn.hide()
         self._copy_btn.hide()
         self._del_btn.hide()
         super().leaveEvent(event)
@@ -162,13 +172,19 @@ class _Card(QFrame):
     def _delete(self) -> None:
         self._on_delete(self._entry["id"])
 
+    def _edit(self) -> None:
+        if self._on_edit is not None:
+            self._on_edit(self._entry)
+
 
 class HistoryPage(QWidget):
     """Search box + day-grouped feed of past dictations."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, on_learn=None) -> None:
         super().__init__(parent)
         self.setObjectName("historyPage")
+        # Called with [(heard, meant), ...] the user agreed to remember.
+        self._on_learn = on_learn
         self.setStyleSheet(_HISTORY_STYLE)
         self._entries: list[dict] = []
         self._build_ui()
@@ -237,7 +253,7 @@ class HistoryPage(QWidget):
                 if self._feed_lay.count():
                     self._feed_lay.addSpacing(10)
                 self._feed_lay.addWidget(lbl)
-            self._feed_lay.addWidget(_Card(e, self._on_delete))
+            self._feed_lay.addWidget(_Card(e, self._on_delete, self._on_edit))
         self._feed_lay.addStretch()
 
     def _empty_state(self) -> QWidget:
@@ -267,6 +283,47 @@ class HistoryPage(QWidget):
         from src.history import delete
         delete(entry_id)
         QTimer.singleShot(0, self.refresh)  # not from inside the card's own click
+
+    def _on_edit(self, entry: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Edit dictation")
+        dlg.resize(560, 300)
+        lay = QVBoxLayout(dlg)
+        hint = QLabel("Fix any misheard words. Waveform will offer to remember "
+                      "your fixes so the same words come out right next time.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet(T.label_style(T.TEXT_MUTED, 12))
+        lay.addWidget(hint)
+        edit = QPlainTextEdit(entry["text"])
+        lay.addWidget(edit, stretch=1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        lay.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_text = edit.toPlainText().strip()
+        if not new_text or new_text == entry["text"]:
+            return
+        from src.history import update_text
+        from src.text_rules import learn_fixes
+        update_text(entry["id"], new_text)
+        fixes = learn_fixes(entry["text"], new_text)
+        if fixes and self._on_learn is not None:
+            listing = "\n".join(f"   {w}  →  {r}" for w, r in fixes[:8])
+            box = QMessageBox(self)
+            box.setWindowTitle("Remember these fixes?")
+            box.setText("Fix these words automatically from now on?\n\n" + listing)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes
+                                   | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.Yes)
+            if box.exec() == QMessageBox.StandardButton.Yes:
+                try:
+                    self._on_learn(fixes[:8])
+                except Exception as e:
+                    log.warning("Saving learned fixes failed: %s", e)
+        QTimer.singleShot(0, self.refresh)
 
     def _on_clear(self) -> None:
         box = QMessageBox(self)

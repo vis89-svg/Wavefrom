@@ -148,10 +148,22 @@ def _draw_check(p: QPainter, s: float) -> None:
     p.drawPath(path)
 
 
+def _draw_pencil(p: QPainter, s: float) -> None:
+    path = QPainterPath()
+    path.moveTo(s * 0.22, s * 0.78)
+    path.lineTo(s * 0.26, s * 0.62)
+    path.lineTo(s * 0.64, s * 0.24)
+    path.lineTo(s * 0.76, s * 0.36)
+    path.lineTo(s * 0.38, s * 0.74)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(s * 0.56, s * 0.32), QPointF(s * 0.68, s * 0.44))
+
+
 _DRAW = {"dashboard": _draw_dashboard, "history": _draw_history,
          "settings": _draw_settings, "sparkle": _draw_sparkle,
          "send": _draw_send, "copy": _draw_copy, "trash": _draw_trash,
-         "check": _draw_check, "close": _draw_close,
+         "check": _draw_check, "close": _draw_close, "pencil": _draw_pencil,
          "expand": _draw_expand, "collapse": _draw_collapse}
 
 

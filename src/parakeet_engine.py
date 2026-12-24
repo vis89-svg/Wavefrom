@@ -193,6 +193,28 @@ def _pcm_float(audio_bytes: bytes) -> np.ndarray:
     return pcm
 
 
+HOTWORD_SCORE = 1.5  # how strongly Custom words are favoured
+
+
+def tokenize_hotword(phrase: str, vocab: set[str]) -> list[str] | None:
+    """Split a Custom word/phrase into the model's word pieces (greedy
+    longest match, '▁' marks a word start). None if it can't be spelled
+    with the model's pieces."""
+    out: list[str] = []
+    for word in phrase.split():
+        s = "\u2581" + word
+        i = 0
+        while i < len(s):
+            for j in range(len(s), i, -1):
+                if s[i:j] in vocab:
+                    out.append(s[i:j])
+                    i = j
+                    break
+            else:
+                return None
+    return out or None
+
+
 class ParakeetEngine:
     """Local Parakeet transcriber. Loads (and if needed downloads) the
     model on a background thread at construction, so the app starts
@@ -202,7 +224,8 @@ class ParakeetEngine:
     is_local = True
 
     def __init__(self, model: str = DEFAULT_MODEL, fallback=None,
-                 vad: bool = True, notify=None, num_threads: int | None = None):
+                 vad: bool = True, notify=None, num_threads: int | None = None,
+                 hotwords=()):
         if model not in MODELS:
             log.warning("Unknown Parakeet model %r; using %s", model, DEFAULT_MODEL)
             model = DEFAULT_MODEL
@@ -218,6 +241,8 @@ class ParakeetEngine:
         self._ready = threading.Event()
         self._last_wait_notice = 0.0
         self._lock = threading.Lock()
+        self._hotwords: tuple[str, ...] = tuple(
+            w.strip() for w in (hotwords or ()) if w and w.strip())
         threading.Thread(target=self._load, daemon=True,
                          name="parakeet-load").start()
 
@@ -263,19 +288,8 @@ class ParakeetEngine:
                 if self._notify:
                     self._notify("Waveform", "Offline speech model ready: "
                                  "dictation now runs on this computer.")
-            files = _model_files(models_dir() / MODELS[self._model_key].folder)
             t0 = time.monotonic()
-            self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=str(files["encoder"]),
-                decoder=str(files["decoder"]),
-                joiner=str(files["joiner"]),
-                tokens=str(files["tokens"]),
-                num_threads=self._threads,
-                sample_rate=SAMPLE_RATE,
-                feature_dim=80,
-                decoding_method="greedy_search",
-                model_type="nemo_transducer",
-            )
+            self._recognizer = self._build_recognizer(self._hotwords)
             if self._use_vad:
                 cfg = sherpa_onnx.VadModelConfig()
                 cfg.silero_vad.model = str(models_dir() / VAD_FILE)
@@ -304,6 +318,78 @@ class ParakeetEngine:
                              + " See the log for details.")
 
     # ------------------------------------------------------------ decoding
+    def _hotwords_file(self, hotwords: tuple[str, ...]) -> str:
+        """Write Custom words as model word pieces; '' when none usable."""
+        if not hotwords:
+            return ""
+        files = _model_files(models_dir() / MODELS[self._model_key].folder)
+        vocab = {line.split()[0] for line in
+                 files["tokens"].read_text(encoding="utf-8").splitlines()
+                 if line.strip()}
+        lines = []
+        for w in hotwords:
+            pieces = tokenize_hotword(w, vocab)
+            if pieces:
+                lines.append(" ".join(pieces))
+            else:
+                log.debug("Custom word %r can't be used as a hint", w)
+        if not lines:
+            return ""
+        path = models_dir() / f"hotwords-{self._model_key}.txt"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return str(path)
+
+    def _build_recognizer(self, hotwords: tuple[str, ...]):
+        import sherpa_onnx
+        files = _model_files(models_dir() / MODELS[self._model_key].folder)
+        hot_file = ""
+        try:
+            hot_file = self._hotwords_file(hotwords)
+        except Exception as e:
+            log.warning("Custom-word hints unavailable: %s", e)
+        extra = {}
+        if hot_file:
+            # Beam search is what lets hints steer the result; ~40% slower
+            # than greedy, so it is only used when there are Custom words.
+            extra = dict(decoding_method="modified_beam_search",
+                         hotwords_file=hot_file, hotwords_score=HOTWORD_SCORE)
+        rec = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=str(files["encoder"]),
+            decoder=str(files["decoder"]),
+            joiner=str(files["joiner"]),
+            tokens=str(files["tokens"]),
+            num_threads=self._threads,
+            sample_rate=SAMPLE_RATE,
+            feature_dim=80,
+            model_type="nemo_transducer",
+            **(extra or dict(decoding_method="greedy_search")),
+        )
+        if hot_file:
+            log.info("Parakeet: %d Custom word hint(s) active", len(hotwords))
+        return rec
+
+    def set_hotwords(self, hotwords) -> None:
+        """Apply new Custom words. The recognizer is rebuilt in the
+        background; the current one keeps working until the swap."""
+        new = tuple(w.strip() for w in (hotwords or ()) if w and w.strip())
+        if new == self._hotwords:
+            return
+        self._hotwords = new
+        if not self._ready.is_set():
+            return  # the initial load (still running) picks them up
+
+        def rebuild():
+            try:
+                rec = self._build_recognizer(new)
+            except Exception as e:
+                log.warning("Applying Custom words failed: %s", e)
+                return
+            with self._lock:
+                if self._hotwords == new:
+                    self._recognizer = rec
+        threading.Thread(target=rebuild, daemon=True,
+                         name="parakeet-hotwords").start()
+
     def _decode(self, samples: np.ndarray) -> str:
         with self._lock:
             stream = self._recognizer.create_stream()
@@ -395,7 +481,7 @@ _engines_lock = threading.Lock()
 
 
 def get_engine(model: str = DEFAULT_MODEL, fallback=None,
-               notify=None) -> ParakeetEngine:
+               notify=None, hotwords=()) -> ParakeetEngine:
     """Shared engine per model, so rebuilding the pipeline (e.g. after
     saving Settings) never reloads the ~600 MB model. The fallback client is
     refreshed each call so a newly saved API key takes effect."""
@@ -403,8 +489,10 @@ def get_engine(model: str = DEFAULT_MODEL, fallback=None,
     with _engines_lock:
         eng = _engines.get(key)
         if eng is None:
-            eng = ParakeetEngine(key, fallback=fallback, notify=notify)
+            eng = ParakeetEngine(key, fallback=fallback, notify=notify,
+                                 hotwords=hotwords)
             _engines[key] = eng
         else:
             eng._fallback = fallback
+            eng.set_hotwords(hotwords)
         return eng

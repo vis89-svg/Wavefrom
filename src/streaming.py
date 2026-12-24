@@ -410,7 +410,12 @@ class DictationEngine:
                     self._live_pending = ""
                     sep = "" if (not self._typed_text or self._typed_text.endswith(" ")
                                  or appended.startswith(" ")) else " "
-                if _modifiers_held():
+                appended = self._fragment_rules(appended)
+                if not appended.strip():
+                    appended = ""
+                if not appended:
+                    pass
+                elif _modifiers_held():
                     # Don't stall this worker for the inject timeout (that
                     # made every later slice queue up behind it); keep the
                     # text and type it with the next slice. Anything still
@@ -430,7 +435,7 @@ class DictationEngine:
                     log.error("Slice inject_text timed out; ledger and "
                              "on-screen bookkeeping not advanced for this "
                              "slice's text")
-                if not self._live_pending:
+                if appended and not self._live_pending:
                     log.info("Typed slice text (%d chars); session ledger=%d",
                              len(sep + appended), self._typed_chars)
         elif not self._injector:
@@ -559,13 +564,17 @@ class DictationEngine:
         baseline = None
         pre_cleaned = False
         quick = None
+        post = self._post_process()
+        auto_clean = self._auto_clean()
+        if not post:
+            self._finish_quick(wav_bytes, raw, typed)
+            return
         if (self._injector and wav_bytes and raw and not self._hold_active
-                and not typed and self._cleaner):
-            # Nothing is on screen yet (hold mode never types live) and a
-            # cleaner is configured: run the full-audio pass and cleanup
-            # BEFORE typing anything, so the very first text the user sees is
-            # already the accurate one instead of the slice draft visibly
-            # swapped out afterward.
+                and not typed):
+            # Nothing is on screen yet (hold mode never types live): run the
+            # full-audio pass (and cleanup) BEFORE typing anything, so the
+            # very first text the user sees is already the accurate one,
+            # typed once, instead of the slice draft visibly swapped out.
             self._wait_hold_release()
             from src.inject import capture_typing_context
             baseline = capture_typing_context()
@@ -575,14 +584,16 @@ class DictationEngine:
                 quick_base += "."
             quick_base = self._apply_corrections(quick_base)
 
-            self._status.state = "cleaning"
-            self._overlay_state("cleaning", self._status.committed_text)
-            self._notify_tray()
-            try:
-                quick = self._cleaner.clean(quick_base, app_hint=self._app_hint())
-            except Exception as e:
-                log.warning("Pre-type cleanup failed, using raw: %s", e)
-                quick = quick_base
+            quick = quick_base
+            if auto_clean:
+                self._status.state = "cleaning"
+                self._overlay_state("cleaning", self._status.committed_text)
+                self._notify_tray()
+                try:
+                    quick = self._cleaner.clean(quick_base, app_hint=self._app_hint())
+                except Exception as e:
+                    log.warning("Pre-type cleanup failed, using raw: %s", e)
+                    quick = quick_base
             if not quick or not quick.strip():
                 quick = quick_base
             elif quick[-1] not in PUNCT:
@@ -604,7 +615,8 @@ class DictationEngine:
             if typed_ok:
                 typed = quick
                 self._typed_chars = len(quick)
-                log.info("Pre-typed cleaned text (%d chars)", len(quick))
+                log.info("Pre-typed %s text (%d chars)",
+                         "cleaned" if auto_clean else "checked", len(quick))
             else:
                 # Focus/caret moved during the cleanup call: don't type stale
                 # text into a window the user may have left. The cleaned text
@@ -671,7 +683,7 @@ class DictationEngine:
 
             final = self._apply_corrections(final)
 
-            if self._cleaner:
+            if auto_clean:
                 self._status.state = "cleaning"
                 self._overlay_state("cleaning", self._status.committed_text)
                 self._notify_tray()
@@ -1078,14 +1090,87 @@ class DictationEngine:
             return raw
         return full or raw
 
+    def _filler_level(self) -> str:
+        level = getattr(self._config, "filler_level", "light")
+        return level if level in ("off", "light", "strong") else "light"
+
+    def _post_process(self) -> bool:
+        """Settings > "Check and fix after speaking"."""
+        return bool(getattr(self._config, "post_process", True))
+
+    def _auto_clean(self) -> bool:
+        """AI cleanup of every dictation (Groq). Off = the cleaner is only
+        used by the Polish button."""
+        return bool(self._cleaner) and bool(
+            getattr(self._config, "cleanup_model", None))
+
+    def _fragment_rules(self, text: str) -> str:
+        """Local rules for a live-typed piece (no mid-sentence capitals)."""
+        from src.text_rules import clean_fragment
+        try:
+            return clean_fragment(text, self._filler_level(),
+                                  getattr(self._config, "correction_map", None))
+        except Exception as e:
+            log.warning("Text rules failed on a slice: %s", e)
+            return text
+
     def _apply_corrections(self, text: str) -> str:
-        """User correction map + fuzzy glossary fix-ups, before cleanup."""
-        correction_map = getattr(self._config, "correction_map", None) or {}
-        for wrong, right in correction_map.items():
-            text = text.replace(wrong, right)
+        """Local cleanup rules (word-fix list, filler sounds, stutters,
+        capitals) + fuzzy glossary fix-ups, before any AI cleanup."""
+        from src.text_rules import clean as rules_clean
+        try:
+            text = rules_clean(text, self._filler_level(),
+                               getattr(self._config, "correction_map", None))
+        except Exception as e:
+            log.warning("Text rules failed: %s", e)
         from src.merge import fuzzy_glossary_replace
         glossary = getattr(self._config, "glossary", None) or []
         return fuzzy_glossary_replace(text, glossary)
+
+    def _finish_quick(self, wav_bytes: bytes | None, raw: str, typed: str) -> None:
+        """"Check and fix after speaking" is off: what was heard live is the
+        result. Hold mode types it once (with the local rules); live mode
+        only types any piece still pending. No re-check, no AI cleanup, no
+        result box."""
+        if self._injector and wav_bytes and raw and not self._hold_active:
+            if not typed:
+                self._wait_hold_release()
+                text = self._apply_corrections(raw)
+                if text and text[-1] not in PUNCT:
+                    text += "."
+                if text and self._injector.inject_text(text):
+                    self._typed_chars += len(text)
+                    typed = text
+                elif text:
+                    self._injector_copy(text)
+                    self._notice(_NOTICE_NO_FOCUS)
+            elif self._live_pending:
+                sep = "" if typed.endswith(" ") else " "
+                tail = sep + self._live_pending
+                self._live_pending = ""
+                if self._injector.inject_text(tail):
+                    self._typed_chars += len(tail)
+                    typed += tail
+            self._typed_text = typed
+        final = (typed or self._apply_corrections(raw)).strip()
+        log.info("Quick finish (no re-check): %d chars", len(final))
+        self._status.state = "idle"
+        self._status.committed_text = final
+        self._overlay_state("idle")
+        self._notify_tray()
+        if final:
+            log.info("Dictation finalized: %r", final)
+        if self._history is not None and final:
+            try:
+                self._history.record(final, duration=self._speech_secs(wav_bytes),
+                                     app=getattr(self, "_target_app", "") or None)
+            except Exception as e:
+                log.debug("History record failed: %s", e)
+            if self.on_history_update:
+                try:
+                    self.on_history_update()
+                except Exception as e:
+                    log.debug("History-update callback failed: %s", e)
 
     def _final_model(self) -> str | None:
         return getattr(self._config, "final_model", None) or None

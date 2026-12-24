@@ -80,7 +80,8 @@ def test_v3_settings_migrate_to_accuracy_defaults(tmp_path, monkeypatch):
                                 "hotkey": "ctrl+space"}))
     monkeypatch.setattr(config, "SETTINGS_FILE", path)
     s = config.load_settings()
-    assert s.cleanup_model == config.DEFAULT_CLEANUP_MODEL
+    # v6 then turns automatic Groq cleanup off (Polish button only).
+    assert s.cleanup_model is None
     assert s.verify is False
     assert s.final_model == "whisper-large-v3"
     assert s.hotkey == "ctrl+space"  # user choices kept
@@ -94,7 +95,8 @@ def test_v3_migration_keeps_user_picked_cleanup_model(tmp_path, monkeypatch):
     path.write_text(json.dumps({"version": 3,
                                 "cleanup_model": "openai/gpt-oss-120b"}))
     monkeypatch.setattr(config, "SETTINGS_FILE", path)
-    assert config.load_settings().cleanup_model == "openai/gpt-oss-120b"
+    # v6: automatic Groq cleanup off by default (Groq = Polish button).
+    assert config.load_settings().cleanup_model is None
 
 
 def test_load_config_reads_verify_env():
@@ -195,3 +197,15 @@ def test_get_api_key_handles_bom_env(monkeypatch, tmp_path):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
 
     assert get_api_key() == "gsk-bom-key"
+
+def test_v6_migration_turns_auto_cleanup_off(tmp_path, monkeypatch):
+    import json
+    import src.config as config
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    path.write_text(json.dumps({"version": 5, "cleanup_model": "openai/gpt-oss-120b",
+                                "local_engine": True, "local_model": "parakeet-en"}))
+    s = config.load_settings()
+    assert s.cleanup_model is None
+    assert s.post_process is True and s.filler_level == "light"
+    assert json.loads(path.read_text())["version"] == config.SETTINGS_VERSION
