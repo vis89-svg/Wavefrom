@@ -62,6 +62,7 @@ _LOW_CONF_LOGPROB = -0.5  # avg_logprob below this marks a decode as uncertain
 _NO_SPEECH_PROB_THRESHOLD = 0.6  # Whisper's own "probably not speech" signal
 _ECHO_TAIL_WORDS = 15  # how many committed words a prompt echo may repeat
 _FULL_PROMPT_ECHO_RATIO = 0.90  # slice ~identical to the whole prompt = echo
+_WORKING_STATES = ("transcribing", "cleaning", "updating")
 _LEVEL_REPORT_EVERY = 0.1  # seconds between overlay level updates
 
 
@@ -129,6 +130,14 @@ class DictationEngine:
         self._pending_period = False
         self._last_level_report = 0.0
         self._hold_active = False
+        # Set while no background (pause) check is running; the final pass
+        # waits on it instead of racing an in-flight check for the CPU.
+        self._prefetch_idle = threading.Event()
+        self._prefetch_idle.set()
+        # Last state sent to the overlay, and whether the box is showing
+        # "Transcribing…" between release and the end of the finish step.
+        self._overlay_last = "idle"
+        self._finishing = False
         self._mode = getattr(config, "mode", "hold")
         self._target_app = ""
 
@@ -166,6 +175,7 @@ class DictationEngine:
         self._typed_chars = 0
         self._full_audio = None
         self._last_disputes = []
+        self._finishing = False
         # Belt-and-suspenders: in hold mode the engine defers live slice
         # typing for the whole recording even if the controller's
         # set_hold_active(True) lands late. Typing while Ctrl+Win is held
@@ -236,55 +246,67 @@ class DictationEngine:
         max_len = int(rate * MAX_RECORD_SECS)
 
         prefetch_stop = self._start_prefetch(all_frames, rate)
-        with sd.InputStream(samplerate=rate, channels=1, dtype="int16",
-                            blocksize=chunk) as stream:
-            self._overlay_state("recording")
-            while not self._stop_capture.is_set() and self._active.is_set():
-                data, _ = stream.read(chunk)
-                buffer.append(data.copy())
-                all_frames.append(data.copy())
-                n_buffer += len(data)
-                total += len(data)
+        try:
+            with sd.InputStream(samplerate=rate, channels=1, dtype="int16",
+                                blocksize=chunk) as stream:
+                self._overlay_state("recording")
+                while not self._stop_capture.is_set() and self._active.is_set():
+                    data, _ = stream.read(chunk)
+                    buffer.append(data.copy())
+                    all_frames.append(data.copy())
+                    n_buffer += len(data)
+                    total += len(data)
 
-                silent = _is_silent(data, rate)
-                if silent:
-                    silence_run += len(data)
-                else:
-                    silence_run = 0
-                    had_speech = True
-                self._report_level(data)
+                    silent = _is_silent(data, rate)
+                    if silent:
+                        silence_run += len(data)
+                    else:
+                        silence_run = 0
+                        had_speech = True
+                    self._report_level(data)
 
-                if had_speech and silence_run > int(rate * SILENCE_PERIOD_SECS) \
-                        and not self._pending_period:
-                    self._pending_period = True
+                    if had_speech and silence_run > int(rate * SILENCE_PERIOD_SECS) \
+                            and not self._pending_period:
+                        self._pending_period = True
 
-                if not hold_mode and had_speech \
-                        and silence_run > int(rate * MAX_SILENCE_SECS):
-                    self._stop_capture.set()
+                    if not hold_mode and had_speech \
+                            and silence_run > int(rate * MAX_SILENCE_SECS):
+                        self._stop_capture.set()
 
-                if n_buffer >= slice_len:
-                    window = np.concatenate(buffer)
-                    if len(window) > hold_len:
-                        window = window[-hold_len:]
-                    self._slice_q.put(_to_wav(window, rate))
-                    buffer = []
-                    n_buffer = 0
+                    if n_buffer >= slice_len:
+                        window = np.concatenate(buffer)
+                        if len(window) > hold_len:
+                            window = window[-hold_len:]
+                        self._slice_q.put(_to_wav(window, rate))
+                        buffer = []
+                        n_buffer = 0
 
-                if total > max_len:
-                    self._stop_capture.set()
+                    if total > max_len:
+                        self._stop_capture.set()
 
-            if buffer and had_speech:
-                self._slice_q.put(_to_wav(np.concatenate(buffer), rate))
+                if buffer and had_speech:
+                    self._slice_q.put(_to_wav(np.concatenate(buffer), rate))
 
-        if prefetch_stop is not None:
-            prefetch_stop.set()
-        if had_speech and all_frames:
-            self._full_audio = _to_wav(np.concatenate(all_frames), rate)
-        else:
-            self._full_audio = None
-        self._slice_q.put(None)
-        self._active.clear()
-        self._overlay_state("idle")
+        finally:
+            # Runs even if the microphone fails mid-recording, so what was
+            # recorded is still finished and the box/engine never stay stuck.
+            if prefetch_stop is not None:
+                prefetch_stop.set()
+            if had_speech and all_frames:
+                self._full_audio = _to_wav(np.concatenate(all_frames), rate)
+            else:
+                self._full_audio = None
+            self._slice_q.put(None)
+            self._active.clear()
+            # Show "Transcribing…" the moment recording stops, so the user sees
+            # the release was taken even while leftover work runs first. Every
+            # way the finish step ends moves the box on (done/idle), and
+            # _worker_loop resets it as a last resort.
+            if had_speech and self._full_audio is not None and self._post_process():
+                self._finishing = True
+                self._overlay_state("transcribing", self._status.committed_text)
+            else:
+                self._overlay_state("idle")
 
     def _start_prefetch(self, frames: list, rate: int):
         """While recording, keep decoding the finished part of the audio in
@@ -322,10 +344,18 @@ class DictationEngine:
                         include_last = False
                     else:
                         continue
+                    # Hotkey released: the final pass is about to start, and
+                    # a check now would only fight it for the processor.
+                    if stop.is_set() or self._stop_capture.is_set():
+                        break
                     last_run = time.monotonic()
                     pcm = trim_silence(np.concatenate(snap), rate)
                     t0 = time.monotonic()
-                    n = prefetch(_to_wav(pcm, rate), include_last=include_last)
+                    self._prefetch_idle.clear()
+                    try:
+                        n = prefetch(_to_wav(pcm, rate), include_last=include_last)
+                    finally:
+                        self._prefetch_idle.set()
                     if n:
                         log.info("Checked %d part(s) while recording%s (%.1fs)", n,
                                  " at a pause" if include_last else "",
@@ -348,10 +378,38 @@ class DictationEngine:
                     continue
                 if item is None:
                     break
+                if self._skip_late_slice():
+                    log.info("Skipped a live piece after release "
+                             "(the full check covers it)")
+                    continue
                 self._process_slice(item)
             self._finalize(self._full_audio)
         finally:
+            self._finishing = False
+            if self._overlay_last in _WORKING_STATES:
+                # Nothing moved the box on (an unexpected failure): never
+                # leave it stuck on "Transcribing…".
+                log.warning("Box left on %r after finishing; resetting",
+                            self._overlay_last)
+                self._status.state = "idle"
+                self._overlay_state("idle")
+                self._notify_tray()
             self._busy.clear()
+
+    def _skip_late_slice(self) -> bool:
+        """Hold mode never types live pieces, so once the hotkey is released
+        a piece still in the queue only delays the full check that replaces
+        it. Skipped only when that check will run (local engine, "Check and
+        fix after speaking" on) and earlier pieces already heard speech, so
+        the result box and the fallback text are never empty."""
+        if self._mode != "hold" or not self._stop_capture.is_set():
+            return False
+        if not self._post_process() or not self._injector:
+            return False
+        if getattr(self._transcriber, "prefetch", None) is None:
+            return False
+        with self._lock:
+            return bool(self._committed)
 
     def _process_slice(self, wav_bytes: bytes) -> None:
         self._status.state = "transcribing"
@@ -505,7 +563,12 @@ class DictationEngine:
             # aligned with committed so status/finalize stay consistent.
             self._typed_text = committed_text
         self._status.committed_text = committed_text
-        self._status.state = "recording" if self._active.is_set() else "idle"
+        if self._active.is_set():
+            self._status.state = "recording"
+        else:
+            # A piece finished after release: keep "Transcribing…" up rather
+            # than flashing the box back to idle before the final check.
+            self._status.state = "transcribing" if self._finishing else "idle"
         self._overlay_state(self._status.state, committed_text)
         self._notify_tray()
 
@@ -544,6 +607,7 @@ class DictationEngine:
         self._overlay = overlay
 
     def _overlay_state(self, state: str, text: str = "") -> None:
+        self._overlay_last = state
         if not self._overlay:
             return
         try:
@@ -1035,6 +1099,14 @@ class DictationEngine:
         self._status.state = "transcribing"
         self._overlay_state("transcribing", self._status.committed_text)
         self._notify_tray()
+        # A pause check still running would decode at the same time as this
+        # pass and slow both down; let it finish -- its pieces are cached and
+        # usually reused below.
+        if not self._prefetch_idle.is_set():
+            t0 = time.monotonic()
+            self._prefetch_idle.wait(timeout=5.0)
+            log.info("Waited %.1fs for the pause check to finish",
+                     time.monotonic() - t0)
         try:
             if not self._verify_enabled():
                 full_text, _ = self._transcribe_full_audio(wav_bytes)

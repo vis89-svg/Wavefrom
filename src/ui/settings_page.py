@@ -205,7 +205,8 @@ class SettingsPage(QWidget):
         self._glossary_edit = QLineEdit(", ".join(s.glossary))
         self._glossary_edit.setPlaceholderText("Names, terms…")
         self._row(rows, "Custom words", self._glossary_edit,
-                  "Comma-separated names and terms to spell exactly", 240)
+                  "Comma-separated names and terms; close misspellings are "
+                  "corrected after each dictation (no speed cost)", 240)
         self._slice_edit = QLineEdit(str(getattr(s, "slice_secs", 3.0)))
         self._row(rows, "Live preview interval", self._slice_edit,
                   "Seconds between live updates (2–6). Lower is snappier.", 70)

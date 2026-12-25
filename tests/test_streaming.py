@@ -2,6 +2,7 @@
 import io
 import math
 import threading
+import time
 import wave
 
 import numpy as np
@@ -1292,3 +1293,233 @@ def test_live_slice_drops_filler_sounds_before_typing():
     engine._process_slice(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
     assert injector.parts == ["hello world"]
     assert engine._typed_text == "hello world"
+
+
+# --- 1.3.3: nothing competes with the final check after release ----------
+
+class _PrefetchTranscriber(FakeTranscriber):
+    def prefetch(self, audio_bytes, include_last=False):
+        return 0
+
+
+def test_late_slice_skipped_after_release_in_hold_mode():
+    engine = make_engine(_PrefetchTranscriber(["x"]), FakeInjector())
+    engine._mode = "hold"
+    engine._committed = ["hello"]
+    assert not engine._skip_late_slice()          # still recording
+    engine._stop_capture.set()
+    assert engine._skip_late_slice()              # released: full check covers it
+
+
+def test_late_slice_kept_when_nothing_heard_yet():
+    engine = make_engine(_PrefetchTranscriber(["x"]), FakeInjector())
+    engine._mode = "hold"
+    engine._stop_capture.set()
+    engine._committed = []
+    assert not engine._skip_late_slice()
+
+
+def test_late_slice_kept_in_tap_mode_and_without_prefetch():
+    engine = make_engine(_PrefetchTranscriber(["x"]), FakeInjector())
+    engine._mode = "tap"
+    engine._stop_capture.set()
+    engine._committed = ["hello"]
+    assert not engine._skip_late_slice()
+    engine = make_engine(FakeTranscriber(["x"]), FakeInjector())  # cloud engine
+    engine._mode = "hold"
+    engine._stop_capture.set()
+    engine._committed = ["hello"]
+    assert not engine._skip_late_slice()
+
+
+def test_full_pass_waits_for_running_pause_check():
+    engine = make_engine(FakeTranscriber(["final text"]), FakeInjector())
+    engine._prefetch_idle.clear()                  # a pause check is running
+    threading.Timer(0.3, engine._prefetch_idle.set).start()
+    t0 = time.monotonic()
+    engine._full_pass(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
+    assert time.monotonic() - t0 >= 0.25
+
+
+# --- 1.3.3: "Transcribing…" shows on release and the box never sticks ------
+
+class _Overlay:
+    def __init__(self, fail=False):
+        self.states, self.fail = [], fail
+
+    def set_state(self, state, text=""):
+        self.states.append(state)
+        if self.fail:
+            raise RuntimeError("overlay broke")
+
+    def set_level(self, db):
+        pass
+
+
+_TONE = (np.sin(np.arange(480) / 3) * 8000).astype(np.int16).reshape(-1, 1)
+_QUIET = np.zeros((480, 1), dtype=np.int16)
+
+
+def _fake_sd(engine, frames, fail_after=None):
+    """Microphone that plays `frames` then 'releases' the hotkey (or raises
+    after `fail_after` reads, like an unplugged mic)."""
+    class Stream:
+        n = 0
+        def __init__(self, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, chunk):
+            if fail_after is not None and Stream.n >= fail_after:
+                raise OSError("microphone unplugged")
+            f = frames[min(Stream.n, len(frames) - 1)]
+            Stream.n += 1
+            if Stream.n >= len(frames):
+                engine._stop_capture.set()
+            return f.copy(), False
+    class SD:
+        InputStream = Stream
+    return SD
+
+
+def _engine_with_overlay(transcriber, overlay=None, post=True, mode="hold"):
+    engine = make_engine(transcriber, FakeInjector())
+    engine._overlay = overlay or _Overlay()
+    engine._config.post_process = post
+    engine._mode = mode
+    engine._active.set()
+    return engine
+
+
+def test_release_shows_transcribing_straight_away(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["x"]))
+    monkeypatch.setattr(streaming, "sd", _fake_sd(engine, [_TONE] * 20))
+    engine.capture()
+    assert engine._overlay.states == ["recording", "transcribing"]  # no idle gap
+
+
+def test_release_with_no_speech_goes_idle(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["x"]))
+    monkeypatch.setattr(streaming, "sd", _fake_sd(engine, [_QUIET] * 20))
+    engine.capture()
+    assert engine._overlay.states[-1] == "idle"
+
+
+def test_release_with_check_after_speaking_off_goes_idle(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["x"]), post=False)
+    monkeypatch.setattr(streaming, "sd", _fake_sd(engine, [_TONE] * 20))
+    engine.capture()
+    assert engine._overlay.states[-1] == "idle"
+
+
+def test_mic_failure_mid_recording_still_finishes(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["x"]))
+    monkeypatch.setattr(streaming, "sd", _fake_sd(engine, [_TONE] * 20, fail_after=10))
+    try:
+        engine.capture()
+    except OSError:
+        pass
+    assert not engine._active.is_set()            # engine not stuck "recording"
+    assert engine._full_audio is not None          # what was said is kept
+    assert engine._overlay.states[-1] == "transcribing"
+
+
+def test_mic_missing_at_start_goes_idle(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["x"]))
+    class SD:
+        class InputStream:
+            def __init__(self, **kw):
+                raise OSError("no microphone")
+    monkeypatch.setattr(streaming, "sd", SD)
+    try:
+        engine.capture()
+    except OSError:
+        pass
+    assert not engine._active.is_set()
+    assert engine._overlay.states[-1] == "idle"
+
+
+def test_late_piece_after_release_keeps_transcribing():
+    engine = _engine_with_overlay(FakeTranscriber(["hello there"]), mode="tap")
+    engine._active.clear()
+    engine._finishing = True
+    engine._process_slice(_to_wav(np.zeros(1600, dtype=np.int16), 16000))
+    assert engine._overlay.states[-1] == "transcribing"
+
+
+def _run_finish(engine, committed=("hello", "world"), audio=True):
+    engine._committed = list(committed)
+    engine._full_audio = _to_wav(np.zeros(16000, dtype=np.int16), 16000) if audio else None
+    engine._active.clear()
+    engine._finishing = True
+    engine._overlay_state("transcribing")
+    engine._busy.set()
+    engine._slice_q.put(None)
+    engine._worker_loop()
+    return engine._overlay.states[-1]
+
+
+def test_finish_success_ends_done():
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]))
+    assert _run_finish(engine) == "done"
+    assert not engine._busy.is_set()
+
+
+class _BrokenTranscriber(FakeTranscriber):
+    def transcribe_bytes(self, audio_bytes, **kwargs):
+        raise RuntimeError("speech model crashed")
+
+
+def test_finish_when_check_fails_ends_done_with_live_text():
+    engine = _engine_with_overlay(_BrokenTranscriber([]))
+    assert _run_finish(engine) == "done"
+    assert engine.status.committed_text.lower().startswith("hello world")
+
+
+def test_finish_when_something_unexpected_breaks_ends_idle(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]))
+    monkeypatch.setattr(engine, "_apply_corrections",
+                        lambda t: (_ for _ in ()).throw(ValueError("boom")))
+    assert _run_finish(engine) == "idle"
+
+
+def test_finish_with_check_after_speaking_off_ends_idle():
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]), post=False)
+    assert _run_finish(engine) == "idle"
+
+
+def test_finish_with_nothing_heard_ends_idle():
+    engine = _engine_with_overlay(FakeTranscriber([""]))
+    assert _run_finish(engine, committed=(), audio=False) == "idle"
+
+
+def test_finish_with_cleanup_failure_ends_done():
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]))
+
+    class BadCleaner:
+        def clean(self, raw, app_hint=None):
+            raise RuntimeError("Groq down")
+    engine._cleaner = BadCleaner()
+    engine._config.cleanup_model = "some-model"
+    assert _run_finish(engine) == "done"
+
+
+def test_last_resort_reset_when_finish_itself_crashes(monkeypatch):
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]))
+
+    def crash(wav):
+        raise SystemError("unexpected")
+    monkeypatch.setattr(engine, "_finalize", crash)
+    try:
+        _run_finish(engine)
+    except SystemError:
+        pass
+    assert engine._overlay.states[-1] == "idle"   # never stuck on Transcribing…
+    assert not engine._busy.is_set()              # next dictation can start
+
+
+def test_broken_overlay_does_not_break_dictation():
+    engine = _engine_with_overlay(FakeTranscriber(["hello world"]),
+                                  overlay=_Overlay(fail=True))
+    _run_finish(engine)
+    assert engine.status.committed_text == "Hello world."
+    assert not engine._busy.is_set()

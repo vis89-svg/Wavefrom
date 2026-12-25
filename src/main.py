@@ -192,7 +192,11 @@ def _build_pipeline(settings: Settings, api_key: str, inject: bool):
         fallback = (TranscriptionClient(api_key, model=settings.whisper_model)
                     if api_key else None)
         transcriber = get_parakeet(local_model, fallback=fallback,
-                                   hotwords=settings.glossary or (),
+                                   # Normal (fast) mode always: Custom-word
+                                   # hints force a ~40% slower decoder, so
+                                   # Custom words are only fixed up after
+                                   # the check (fuzzy_glossary_replace).
+                                   hotwords=(),
                                    notify=toast_win if settings.toasts else None)
         log.info("Using on-device Parakeet engine (%s)%s", local_model,
                  "" if groq_on else "; Groq is switched off")
