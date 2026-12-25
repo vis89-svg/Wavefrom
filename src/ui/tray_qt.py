@@ -13,24 +13,24 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 log = logging.getLogger(__name__)
 
-# Tile gradient (top, bottom) per state: clay when idle, so the tray icon
-# matches the app icon; the colour still signals what Waveform is doing.
+# The plain white 5-bar mark (no tile) so it sits well in the Ubuntu top bar
+# and the Windows tray. Its colour still hints at what Waveform is doing.
 STATE_COLORS = {
-    "idle": ("#d98a63", "#b2603d"),
-    "recording": ("#ef5a5a", "#c43535"),
-    "transcribing": ("#f2b544", "#cf8d1c"),
-    "cleaning": ("#6fb0e6", "#3f84c4"),
-    "updating": ("#d98a63", "#b2603d"),
-    "error": ("#d9534f", "#a82e2a"),
+    "idle": "#e6e6e6",
+    "recording": "#F09595",
+    "transcribing": "#a6a6a6",
+    "cleaning": "#a6a6a6",
+    "updating": "#a6a6a6",
+    "error": "#F09595",
 }
 
 
 def _make_icon(state: str = "idle") -> QIcon:
-    from src.ui.theme import tile_pixmap
-    top, bottom = STATE_COLORS.get(state, STATE_COLORS["idle"])
+    from src.ui.theme import tray_pixmap
+    color = STATE_COLORS.get(state, STATE_COLORS["idle"])
     icon = QIcon()
-    for size in (16, 20, 24, 32, 48, 64):
-        icon.addPixmap(tile_pixmap(size, top, bottom))
+    for size in (16, 20, 22, 24, 32, 48, 64):
+        icon.addPixmap(tray_pixmap(size, color))
     return icon
 
 

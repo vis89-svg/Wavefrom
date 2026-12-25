@@ -69,3 +69,54 @@ def test_engine_set_clients_swaps_transcriber_and_cleaner():
     engine.set_clients("new-t", None)
     assert engine._transcriber == "new-t"
     assert engine._cleaner is None
+
+
+def test_local_flow_pages_and_model_progress():
+    win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                      keyboard_problem=lambda: "",
+                      model_status=lambda: "downloading 50%")
+    assert win.page_names() == ["welcome", "model", "mic", "try", "ready"]
+    assert win._done_btn.isEnabled() and win._try_box.isEnabled()
+    win._go(1)
+    assert win._m_text.text() == f"{win._model_mb // 2} of {win._model_mb} MB"
+
+
+def test_keyboard_step_only_when_access_is_blocked():
+    win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                      keyboard_problem=lambda: "blocked")
+    assert "keyboard" in win.page_names()
+
+
+def test_mic_states_follow_level():
+    win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                      keyboard_problem=lambda: "")
+    win._go(win.page_names().index("mic"))
+    assert win.mic_state == "listening"
+    win.feed_level(-40)
+    win._mic_tick()
+    assert win.mic_state == "quiet"
+    win.feed_level(-20)
+    win._mic_tick()
+    assert win.mic_state == "good"
+
+
+def test_low_space_blocks_next(monkeypatch):
+    import src.ui.setup_window as S
+    monkeypatch.setattr(S, "free_space_ok", lambda *a, **k: False)
+    monkeypatch.setattr(S, "_model_info", lambda: (482, lambda: False))
+    win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                      keyboard_problem=lambda: "")
+    win._finish_check()
+    assert not win._next.isEnabled()
+    assert "Not enough space" in win._chk_text.text()
+
+
+def test_needs_setup(tmp_path, monkeypatch):
+    import src.config as C
+    from src.ui import setup_window as S
+    monkeypatch.setattr(C, "BASE_DIR", tmp_path)
+    assert S.needs_setup()
+    assert S.needs_setup(use_cloud=True, api_key="")
+    S.mark_setup_done()
+    assert not S.needs_setup()
+    assert S.needs_setup(use_cloud=True, api_key="")

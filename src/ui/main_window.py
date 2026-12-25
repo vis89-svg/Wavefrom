@@ -26,14 +26,14 @@ log = logging.getLogger(__name__)
 
 _SHELL_STYLE = f"""
 QMainWindow {{ background-color: {T.BG}; }}
-QWidget#sidebar {{ background-color: {T.SIDEBAR}; border-right: 1px solid #141414; }}
+QWidget#sidebar {{ background-color: {T.SIDEBAR}; border-right: 1px solid #1a1a1a; }}
 QPushButton#navBtn {{
     background: transparent; color: {T.TEXT_MUTED}; border: none;
-    border-radius: 8px; padding: 8px 10px; font: 14px '{T.SANS}';
+    border-radius: 8px; padding: 8px 10px; font: 13px '{T.SANS}';
     text-align: left;
 }}
-QPushButton#navBtn:hover {{ background: #121212; color: {T.TEXT}; }}
-QPushButton#navBtn:checked {{ background: #222222; color: #ffffff; }}
+QPushButton#navBtn:hover {{ color: {T.TEXT_SOFT}; }}
+QPushButton#navBtn:checked {{ background: #161616; color: #ffffff; }}
 QStackedWidget {{ background: {T.BG}; }}
 {T.MENUS}
 """
@@ -61,24 +61,24 @@ class MainWindow(QMainWindow):
         # ── Sidebar ──────────────────────────────────────────────────────
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(208)
+        sidebar.setFixedWidth(188)
         sb_lay = QVBoxLayout(sidebar)
-        sb_lay.setContentsMargins(14, 20, 14, 16)
+        sb_lay.setContentsMargins(12, 18, 12, 16)
         sb_lay.setSpacing(2)
 
         brand = QHBoxLayout()
-        brand.setContentsMargins(6, 0, 0, 0)
-        brand.setSpacing(10)
+        brand.setContentsMargins(8, 2, 0, 0)
+        brand.setSpacing(9)
         logo = QLabel()
-        logo.setPixmap(T.tile_pixmap(30))
-        logo.setFixedSize(30, 30)
+        logo.setPixmap(T.logo_pixmap(22))
+        logo.setFixedSize(22, 22)
         brand.addWidget(logo)
         name = QLabel("Waveform")
-        name.setStyleSheet(T.page_title_style(20))
+        name.setStyleSheet(T.heading_style(16, 600))
         brand.addWidget(name)
         brand.addStretch()
         sb_lay.addLayout(brand)
-        sb_lay.addSpacing(22)
+        sb_lay.addSpacing(20)
 
         self._nav_buttons: list[QPushButton] = []
         self._stack = QStackedWidget()
@@ -91,8 +91,8 @@ class MainWindow(QMainWindow):
             btn.setObjectName("navBtn")
             if label in _ICONS:
                 # Muted when unselected, white when selected (checked state).
-                btn.setIcon(nav_icon(_ICONS[label], 18, T.TEXT_MUTED, "#ffffff"))
-                btn.setIconSize(QSize(18, 18))
+                btn.setIcon(nav_icon(_ICONS[label], 17, T.TEXT_MUTED, "#ffffff"))
+                btn.setIconSize(QSize(17, 17))
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda checked, b=btn, p=page: self._switch(b, p))
@@ -102,22 +102,10 @@ class MainWindow(QMainWindow):
 
         sb_lay.addStretch()
 
-        if display_name:
-            user_row = QHBoxLayout()
-            user_row.setContentsMargins(6, 0, 0, 0)
-            user_row.setSpacing(10)
-            avatar = QLabel(display_name[:1].upper())
-            avatar.setFixedSize(28, 28)
-            avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            avatar.setStyleSheet(
-                f"background: {T.ACCENT_SOFT}; color: {T.ACCENT_HOVER}; "
-                f"border-radius: 14px; font: 600 13px '{T.SANS}';")
-            user_row.addWidget(avatar)
-            user_lbl = QLabel(display_name)
-            user_lbl.setStyleSheet(T.label_style(T.TEXT_MUTED, 13))
-            user_row.addWidget(user_lbl)
-            user_row.addStretch()
-            sb_lay.addLayout(user_row)
+        # No account block at the bottom: the name lives in the Dashboard
+        # greeting and in Settings.
+        if dashboard_page is not None and hasattr(dashboard_page, "open_history"):
+            dashboard_page.open_history.connect(lambda: self.show_page("History"))
 
         outer.addWidget(sidebar)
         outer.addWidget(self._stack, stretch=1)

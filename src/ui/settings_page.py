@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt
@@ -48,9 +49,9 @@ _HOTKEY_CONFLICTS = {
 
 # (label, local_engine, local_model)
 _ENGINE_CHOICES = (
-    ("On this computer: Parakeet English (unlimited)", True, "parakeet-en"),
-    ("On this computer: Parakeet multilingual (unlimited)", True, "parakeet-multi"),
-    ("Groq cloud (free tier: 100 requests/day)", False, ""),
+    ("NVIDIA Parakeet · English", True, "parakeet-en"),
+    ("NVIDIA Parakeet · multilingual", True, "parakeet-multi"),
+    ("Groq cloud · 100 requests a day", False, ""),
 )
 
 
@@ -64,28 +65,29 @@ def _hotkey_conflict(hotkey: str) -> str | None:
 
 _PAGE_STYLE = f"""
 QWidget#settingsPage, QWidget#settingsBody {{ background-color: {T.BG}; }}
-QFrame#group {{ background: {T.SURFACE}; border-radius: 12px; }}
-QFrame#divider {{ background: #1f1f1f; border: none; }}
+QFrame#group {{ background: {T.SURFACE}; border: 1px solid {T.BORDER}; border-radius: 10px; }}
+QFrame#divider {{ background: #161616; border: none; }}
 QLabel {{ background: transparent; }}
 QLineEdit, QComboBox, QPlainTextEdit {{
-    background: #1a1a1a; color: {T.TEXT}; border: 1px solid #262626;
-    border-radius: 7px; padding: 5px 10px; font: 13px '{T.SANS}';
-    selection-background-color: {T.ACCENT};
+    background: {T.SURFACE_2}; color: {T.TEXT_SOFT}; border: 1px solid #262626;
+    border-radius: 7px; padding: 5px 10px; font: 12.5px '{T.SANS}';
+    selection-background-color: {T.ACCENT}; selection-color: {T.ON_ACCENT};
 }}
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {T.ACCENT}; }}
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid #5a5a5a; color: {T.TEXT}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox QAbstractItemView {{
-    background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BORDER};
-    selection-background-color: #222222; selection-color: {T.TEXT};
+    background: {T.SURFACE}; color: {T.TEXT}; border: 1px solid {T.BORDER_STRONG};
+    selection-background-color: #1a1a1a; selection-color: {T.TEXT}; outline: none;
 }}
-QPushButton#saveBtn {{ padding: 9px 30px; }}
+QPushButton#saveBtn {{ padding: 8px 26px; }}
 {T.BUTTONS}
 {T.SCROLLBARS}
 """
 
-_ROW_TITLE = f"color: {T.TEXT}; font: 14px '{T.SANS}';"
-_ROW_HINT = f"color: {T.TEXT_FAINT}; font: 12px '{T.SANS}';"
-_GROUP_TITLE = f"color: {T.TEXT_MUTED}; font: 600 12px '{T.SANS}';"
+_ROW_TITLE = f"color: #e6e6e6; font: 13px '{T.SANS}';"
+_ROW_HINT = f"color: #6a6a6a; font: 11.5px '{T.SANS}';"
+_GROUP_TITLE = (f"color: {T.TEXT_FAINT}; font: 11px '{T.SANS}'; "
+                "letter-spacing: 0.6px;")
 
 
 class SettingsPage(QWidget):
@@ -104,10 +106,10 @@ class SettingsPage(QWidget):
     def _group(self, lay: QVBoxLayout, title: str) -> QVBoxLayout:
         head = QLabel(title.upper())
         head.setStyleSheet(_GROUP_TITLE)
-        head.setContentsMargins(4, 0, 0, 0)
-        lay.addSpacing(14)
+        head.setContentsMargins(0, 0, 0, 0)
+        lay.addSpacing(26)
         lay.addWidget(head)
-        lay.addSpacing(6)
+        lay.addSpacing(8)
         frame = QFrame()
         frame.setObjectName("group")
         rows = QVBoxLayout(frame)
@@ -124,13 +126,13 @@ class SettingsPage(QWidget):
             line.setObjectName("divider")
             line.setFixedHeight(1)
             wrap = QHBoxLayout()
-            wrap.setContentsMargins(16, 0, 0, 0)  # Mac dividers start inset
+            wrap.setContentsMargins(0, 0, 0, 0)
             wrap.addWidget(line)
             rows.addLayout(wrap)
         row = QWidget()
         h = QHBoxLayout(row)
-        h.setContentsMargins(16, 10, 14, 10)
-        h.setSpacing(16)
+        h.setContentsMargins(14, 12, 14, 12)
+        h.setSpacing(14)
         text = QVBoxLayout()
         text.setSpacing(2)
         t = QLabel(title)
@@ -151,12 +153,17 @@ class SettingsPage(QWidget):
     # ── page ────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(40, 30, 32, 20)
-        outer.setSpacing(8)
+        outer.setContentsMargins(36, 30, 24, 20)
+        outer.setSpacing(0)
 
         title = QLabel("Settings")
-        title.setStyleSheet(T.page_title_style(28))
+        title.setStyleSheet(T.heading_style(22, 500))
         outer.addWidget(title)
+        outer.addSpacing(5)
+        sub = QLabel("Press Save at the bottom to apply changes")
+        sub.setStyleSheet(T.label_style(T.TEXT_FAINT, 12))
+        outer.addWidget(sub)
+        outer.addSpacing(10)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -169,18 +176,25 @@ class SettingsPage(QWidget):
 
         s = self._settings
 
+        # ── You ──────────────────────────────────────────────────────────
+        rows = self._group(lay, "You")
+        self._name_edit = QLineEdit(getattr(s, "user_name", "") or "")
+        self._name_edit.setPlaceholderText("Your name")
+        self._name_edit.setMaxLength(40)
+        self._row(rows, "Your name", self._name_edit, "Shown on the Dashboard", 200)
+
         # ── Dictation ────────────────────────────────────────────────────
         rows = self._group(lay, "Dictation")
         self._hotkey_edit = QLineEdit(s.hotkey)
         self._row(rows, "Hold to dictate", self._hotkey_edit,
-                  "Hold, speak, release — typed once, cleaned", 170)
+                  "Hold the keys, speak, let go", 170)
         self._live_hotkey_edit = QLineEdit(getattr(s, "live_hotkey", "alt+a"))
         self._row(rows, "Hands-free typing", self._live_hotkey_edit,
-                  "Tap once, then speak — types live as you talk", 170)
-        self._overlay_chk = ToggleSwitch(bool(getattr(s, "overlay", True)), T.ACCENT)
+                  "Press once to start, again to stop. Types live as you talk.", 170)
+        self._overlay_chk = ToggleSwitch(bool(getattr(s, "overlay", True)))
         self._row(rows, "Show floating indicator", self._overlay_chk,
-                  "The dots above the taskbar")
-        self._autostart_chk = ToggleSwitch(bool(s.autostart), T.ACCENT)
+                  "The little waveform at the bottom of the screen")
+        self._autostart_chk = ToggleSwitch(bool(s.autostart))
         self._row(rows, "Start with Windows" if IS_WINDOWS
                   else "Start on login", self._autostart_chk)
 
@@ -192,12 +206,12 @@ class SettingsPage(QWidget):
         if s.local_engine and current_local not in ("parakeet-en", "parakeet-multi"):
             # A faster-whisper size picked via config/env: keep it selectable.
             self._engine_choices.append(
-                (f"On this computer: Whisper {current_local}", True, current_local))
+                (f"Whisper {current_local} · on this computer", True, current_local))
         for label, _local, _model in self._engine_choices:
             self._engine_combo.addItem(label)
         self._engine_combo.setCurrentIndex(self._engine_index(s))
         self._row(rows, "Speech engine", self._engine_combo,
-                  self._engine_hint(), 300)
+                  self._engine_hint(), 260)
         self._lang_edit = QLineEdit(s.language or "")
         self._lang_edit.setPlaceholderText("auto")
         self._row(rows, "Language", self._lang_edit,
@@ -213,7 +227,7 @@ class SettingsPage(QWidget):
 
         # ── Text cleanup (on this computer) ──────────────────────────────
         rows = self._group(lay, "Text cleanup")
-        self._post_chk = ToggleSwitch(bool(getattr(s, "post_process", True)), T.ACCENT)
+        self._post_chk = ToggleSwitch(bool(getattr(s, "post_process", True)))
         self._row(rows, "Check and fix after speaking", self._post_chk,
                   "On: when you stop, the whole recording is checked again for "
                   "missed words (a few seconds). Off: the text you see while "
@@ -242,7 +256,7 @@ class SettingsPage(QWidget):
 
         # ── Groq (optional cloud features) ───────────────────────────────
         rows = self._group(lay, "Groq cloud")
-        self._groq_chk = ToggleSwitch(bool(getattr(s, "groq_enabled", False)), T.ACCENT)
+        self._groq_chk = ToggleSwitch(bool(getattr(s, "groq_enabled", False)))
         self._row(rows, "Use Groq", self._groq_chk,
                   "Off: everything runs on this computer. On: adds AI cleanup, "
                   "the Polish button and the Groq speech engine (needs a free "
@@ -274,7 +288,7 @@ class SettingsPage(QWidget):
                 self._polish_combo.setCurrentIndex(idx)
         self._row(rows, "Polish model", self._polish_combo,
                   "Used by the Polish button", 200)
-        self._tone_chk = ToggleSwitch(bool(getattr(s, "app_tone", True)), T.ACCENT)
+        self._tone_chk = ToggleSwitch(bool(getattr(s, "app_tone", True)))
         self._row(rows, "Match the app's tone", self._tone_chk,
                   "Casual in chat, formal in documents")
 
@@ -288,7 +302,7 @@ class SettingsPage(QWidget):
                   f'Don\'t have one? <a style="color:{T.ACCENT_HOVER}; '
                   'text-decoration:none" href="https://console.groq.com/keys">'
                   'Get a free key &rarr;</a>', 240)
-        self._show_key_chk = ToggleSwitch(False, T.ACCENT)
+        self._show_key_chk = ToggleSwitch(False)
         self._show_key_chk.toggled.connect(
             lambda on: self._key_edit.setEchoMode(
                 QLineEdit.EchoMode.Normal if on
@@ -306,8 +320,12 @@ class SettingsPage(QWidget):
         self._save_btn.clicked.connect(self._on_save)
         btn_row.addWidget(self._save_btn)
         lay.addLayout(btn_row)
+        from src.config import BASE_DIR
         from src.version import build_label
-        ver = QLabel(build_label())
+        home = str(Path.home())
+        where = str(BASE_DIR)
+        where = "~" + where[len(home):] if where.startswith(home) else where
+        ver = QLabel(f"{build_label()} · Your data is in {where}")
         ver.setStyleSheet(_ROW_HINT)
         ver.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         ver.setContentsMargins(4, 14, 0, 0)
@@ -325,10 +343,17 @@ class SettingsPage(QWidget):
         self._fixes_edit.setPlainText(format_fixes(corrections))
 
     def _apply_groq_visibility(self, on: bool) -> None:
-        """Groq off: hide its sections and the Groq engine choice."""
+        """Groq off: its sections stay visible but dimmed and locked, and
+        the Groq engine choice is disabled."""
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
         for head, frame in self._groq_groups:
-            head.setVisible(on)
-            frame.setVisible(on)
+            frame.setEnabled(on)
+            for w in (head, frame):
+                eff = w.graphicsEffect()
+                if not isinstance(eff, QGraphicsOpacityEffect):
+                    eff = QGraphicsOpacityEffect(w)
+                    w.setGraphicsEffect(eff)
+                eff.setOpacity(1.0 if on else 0.35)
         model = self._engine_combo.model()
         for i, (_label, local, _m) in enumerate(self._engine_choices):
             if not local:
@@ -349,9 +374,8 @@ class SettingsPage(QWidget):
             ready = model_ready("parakeet-en")
         except Exception:
             ready = False
-        local = ("Parakeet runs on this computer: unlimited and works offline"
-                 + ("" if ready else " (downloads ~480 MB once)"))
-        return local + ". Groq's free tier allows 100 requests a day."
+        return ("Runs on your computer, works offline"
+                + ("" if ready else " (downloads about 480 MB once)"))
 
     def _on_save(self) -> None:
         from src.config import save_settings, set_api_key, get_api_key
@@ -415,6 +439,8 @@ class SettingsPage(QWidget):
             "local_model": local_model if use_local else self._settings.local_model,
             "hotkey": hotkey,
             "live_hotkey": live_hotkey,
+            "user_name": (" ".join(self._name_edit.text().split())[:40]
+                          or getattr(self._settings, "user_name", "")),
             "language": self._lang_edit.text().strip() or None,
             "cleanup_model": (DEFAULT_CLEANUP_MODEL
                               if cleanup_mode != "off" else None),

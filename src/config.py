@@ -106,6 +106,9 @@ class Settings:
     # Local, rule-based cleanup (src/text_rules.py): off | light | strong.
     # light: uh/um/hmm + stutters; strong: also filler "you know"/"like".
     filler_level: str = "strong"
+    # Name shown in the app ("Good evening, …"). Asked once on first run;
+    # there is no password: everything stays on this computer.
+    user_name: str = ""
 
     @property
     def use_cloud(self) -> bool:

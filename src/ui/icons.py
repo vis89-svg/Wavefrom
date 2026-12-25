@@ -13,7 +13,8 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QCheckBox, QSizePolicy
 
 ICON_NAMES = ("dashboard", "history", "settings", "sparkle", "send", "copy",
-              "trash", "check", "close", "expand", "collapse")
+              "trash", "check", "close", "expand", "collapse", "search", "dots",
+              "chevron_down", "chevron_right")
 
 
 def _pen(color: QColor, size: int) -> QPen:
@@ -160,11 +161,38 @@ def _draw_pencil(p: QPainter, s: float) -> None:
     p.drawLine(QPointF(s * 0.56, s * 0.32), QPointF(s * 0.68, s * 0.44))
 
 
+def _draw_search(p: QPainter, s: float) -> None:
+    p.drawEllipse(QRectF(s * 0.20, s * 0.20, s * 0.46, s * 0.46))
+    p.drawLine(QPointF(s * 0.59, s * 0.59), QPointF(s * 0.80, s * 0.80))
+
+
+def _draw_dots(p: QPainter, s: float) -> None:
+    p.save()
+    p.setBrush(p.pen().color())
+    p.setPen(Qt.PenStyle.NoPen)
+    r = s * 0.075
+    for x in (0.26, 0.5, 0.74):
+        p.drawEllipse(QPointF(s * x, s * 0.5), r, r)
+    p.restore()
+
+
+def _draw_chevron_down(p: QPainter, s: float) -> None:
+    p.drawLine(QPointF(s * 0.30, s * 0.40), QPointF(s * 0.50, s * 0.60))
+    p.drawLine(QPointF(s * 0.50, s * 0.60), QPointF(s * 0.70, s * 0.40))
+
+
+def _draw_chevron_right(p: QPainter, s: float) -> None:
+    p.drawLine(QPointF(s * 0.40, s * 0.30), QPointF(s * 0.60, s * 0.50))
+    p.drawLine(QPointF(s * 0.60, s * 0.50), QPointF(s * 0.40, s * 0.70))
+
+
 _DRAW = {"dashboard": _draw_dashboard, "history": _draw_history,
          "settings": _draw_settings, "sparkle": _draw_sparkle,
          "send": _draw_send, "copy": _draw_copy, "trash": _draw_trash,
          "check": _draw_check, "close": _draw_close, "pencil": _draw_pencil,
-         "expand": _draw_expand, "collapse": _draw_collapse}
+         "expand": _draw_expand, "collapse": _draw_collapse,
+         "search": _draw_search, "dots": _draw_dots,
+         "chevron_down": _draw_chevron_down, "chevron_right": _draw_chevron_right}
 
 
 def button_icon(name: str, size: int, color: str, hover_color: str | None = None) -> QIcon:
@@ -203,8 +231,8 @@ def nav_icon(name: str, size: int, off_color: str, on_color: str) -> QIcon:
 class ToggleSwitch(QCheckBox):
     """macOS-style on/off switch. Same API as QCheckBox (isChecked etc.)."""
 
-    def __init__(self, checked: bool = False, on_color: str = "#c8744f",
-                 off_color: str = "#3a3a3a", parent=None) -> None:
+    def __init__(self, checked: bool = False, on_color: str = "#e6e6e6",
+                 off_color: str = "#2a2a2a", parent=None) -> None:
         super().__init__(parent)
         self._on = QColor(on_color)
         self._off = QColor(off_color)
@@ -218,7 +246,7 @@ class ToggleSwitch(QCheckBox):
         self.toggled.connect(self._animate)
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(40, 24)
+        return QSize(34, 20)
 
     def hitButton(self, pos) -> bool:  # noqa: N802
         return self.rect().contains(pos)
@@ -236,16 +264,16 @@ class ToggleSwitch(QCheckBox):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = 40.0, 24.0
-        track = QColor(
-            int(self._off.red() + (self._on.red() - self._off.red()) * self._pos),
-            int(self._off.green() + (self._on.green() - self._off.green()) * self._pos),
-            int(self._off.blue() + (self._on.blue() - self._off.blue()) * self._pos),
-        )
+        w, h = 34.0, 20.0
+        mix = lambda a, b: QColor(  # noqa: E731
+            int(a.red() + (b.red() - a.red()) * self._pos),
+            int(a.green() + (b.green() - a.green()) * self._pos),
+            int(a.blue() + (b.blue() - a.blue()) * self._pos))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(track)
+        p.setBrush(mix(self._off, self._on))
         p.drawRoundedRect(QRectF(0, 0, w, h), h / 2, h / 2)
         d = h - 4
         x = 2 + (w - d - 4) * self._pos
-        p.setBrush(QColor("#ffffff"))
+        # Grey knob when off, black knob on the silver track when on.
+        p.setBrush(mix(QColor("#8a8a8a"), QColor("#000000")))
         p.drawEllipse(QRectF(x, 2, d, d))

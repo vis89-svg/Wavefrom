@@ -41,8 +41,8 @@ def test_feed_groups_cards_by_day(monkeypatch):
     page = HistoryPage()
     cards = page._feed.findChildren(_Card)
     assert [c._entry["id"] for c in cards] == [3, 2, 1]
-    headers = [w.text() for w in page._feed.findChildren(QLabel)
-               if w.text() in ("Today", "Yesterday")]
+    headers = [w.property("day") for w in page._feed.findChildren(QLabel)
+               if w.property("day") in ("Today", "Yesterday")]
     assert headers == ["Today", "Yesterday"]
 
 
@@ -62,4 +62,21 @@ def test_delete_removes_entry(monkeypatch):
     assert deleted == [3]
     # Run the deferred refresh now, while this test's patches are active,
     # instead of letting it fire during a later test.
+    _app.processEvents()
+
+
+def test_inline_edit_offers_to_learn_fixes(monkeypatch):
+    saved, learned = [], []
+    monkeypatch.setattr(history, "search", lambda q: _entries())
+    monkeypatch.setattr(history, "update_text", lambda i, t: saved.append((i, t)))
+    page = HistoryPage(on_learn=learned.extend)
+    card = page._feed.findChildren(_Card)[0]
+    card._edit()
+    assert card._editor is not None
+    card._editor.setPlainText("Newest dictations.")
+    card._save()
+    assert saved == [(3, "Newest dictations.")]
+    assert card._edit_row is not None           # "Fix these words…?" row
+    card._learn([("dictation", "dictations")])
+    assert learned == [("dictation", "dictations")]
     _app.processEvents()

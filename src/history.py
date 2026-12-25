@@ -94,6 +94,14 @@ def all_entries() -> list[dict]:
     return _rows_to_dicts(rows)
 
 
+def count() -> int:
+    """How many dictations are saved."""
+    conn = _conn()
+    n = conn.execute("SELECT COUNT(*) FROM dictations").fetchone()[0]
+    conn.close()
+    return int(n)
+
+
 def delete(entry_id: int) -> None:
     """Delete a single history entry by id."""
     try:

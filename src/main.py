@@ -32,7 +32,8 @@ except ImportError:
 from src.cleanup import CleanupClient
 from src.config import (DEFAULT_CLEANUP_MODEL, ENV_PATH, LOGS_DIR, Settings,
                         autostart_enabled, autostart_set,
-                        get_api_key, load_settings, validate)
+                        get_api_key, load_settings, save_settings,
+                        validate)
 from src.hotkey_backend import keyboard
 from src.inject import TextInjector
 from src.local_engine import LocalWhisperEngine
@@ -164,12 +165,21 @@ def _cmd_dictate(args: argparse.Namespace) -> int:
     else:
         log.warning("Bundled Inter font not found; using the system font")
 
-    from src.ui.login_window import show_login
-    authenticated, display_name = show_login()
-    if not authenticated:
-        log.info("Login cancelled or failed; exiting.")
-        return 0
-    log.info("Logged in as %s", display_name)
+    # No password: the app opens straight away. The name is asked once.
+    from src.auth import clean_name, legacy_name
+    display_name = clean_name(settings.user_name) or legacy_name()
+    if not display_name:
+        from src.ui.login_window import ask_name
+        display_name = ask_name()
+        if not display_name:
+            log.info("Name screen closed; exiting.")
+            return 0
+    if settings.user_name != display_name:
+        settings.user_name = display_name
+        try:
+            save_settings(settings)
+        except Exception as e:
+            log.warning("Could not save the name: %s", e)
 
     return _run_app(settings, api_key, inject=not args.no_inject, app=app,
                     display_name=display_name)
@@ -570,6 +580,9 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         refresh_clients()
         if dash_page is not None:
             dash_page.set_groq_enabled(new_settings.groq_enabled)
+            dash_page.set_fix_count(len(new_settings.correction_map or {}))
+            if new_settings.user_name:
+                dash_page.set_name(new_settings.user_name)
         apply_autostart(new_settings)
         log.info("Settings saved: hold=%s live=%s",
                  new_settings.hotkey, new_settings.live_hotkey)
@@ -631,6 +644,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
             log.debug("Ignoring press while already recording")
             return
         capture_state["on"] = True
+        if overlay:
+            overlay.set_recording_mode("hold")
         if not engine.start(mode="hold"):
             log.debug("Ignoring press while engine is busy finalizing")
             capture_state["on"] = False
@@ -647,6 +662,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
             log.debug("Ignoring live-hotkey press while already recording")
             return
         capture_state["on"] = True
+        if overlay:
+            overlay.set_recording_mode("tap")
         if not engine.start(mode="tap"):
             log.debug("Ignoring press while engine is busy finalizing")
             capture_state["on"] = False
@@ -690,6 +707,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
             save_settings(settings)
             if settings_page is not None:
                 settings_page.set_word_fixes(merged)
+            if dash_page is not None:
+                dash_page.set_fix_count(len(merged))
             log.info("Learned %d word fix(es) from an edit", len(fixes))
 
         settings_page = None
@@ -697,6 +716,7 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         settings_page = SettingsPage(settings, on_save=on_settings_saved)
         dash_page = DashboardPage(display_name=display_name)
         dash_page.set_groq_enabled(settings.groq_enabled)
+        dash_page.set_fix_count(len(settings.correction_map or {}))
         main_win = MainWindow(hist_page, settings_page,
                               display_name=display_name,
                               dashboard_page=dash_page)
@@ -709,12 +729,21 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         log.warning("Failed to build main window: %s", e)
         main_win = None
 
-    # First run (no key yet): walk the user through getting one and trying it.
+    # First run (or cloud mode without a key): the setup walkthrough.
     setup_win = None
-    if settings.use_cloud and not get_api_key():
+    try:
+        from src.ui.setup_window import needs_setup
+        show_setup = needs_setup(settings.use_cloud, get_api_key())
+    except Exception as e:
+        log.warning("Setup check failed: %s", e)
+        show_setup = settings.use_cloud and not get_api_key()
+    if show_setup:
         try:
             from src.ui.setup_window import SetupWindow
-            setup_win = SetupWindow(settings.hotkey, on_key_saved=refresh_clients)
+            setup_win = SetupWindow(
+                settings.hotkey, on_key_saved=refresh_clients,
+                local=not settings.use_cloud,
+                model_status=lambda: getattr(engine._transcriber, "status", "ready"))
             QTimer.singleShot(300, lambda: (setup_win.show(), setup_win.raise_(),
                                             setup_win.activateWindow()))
         except Exception as e:

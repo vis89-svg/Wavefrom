@@ -113,10 +113,36 @@ def test_history_migrates_old_database_and_records_new_fields():
 
 
 def test_dashboard_page_renders_stats():
-    from src.ui.dashboard_page import DashboardPage, greeting
+    from src.ui.dashboard_page import DashboardPage, apps_line, greeting
     history.record(" ".join(["word"] * 20), duration=10.0, app="VS Code")
-    page = DashboardPage(display_name="vishag")
-    assert page._t_words._value.text() == "20"
-    assert page._t_wpm._value.text() == "120 wpm"
-    assert "1 day" in page._t_streak._value.text()
+    page = DashboardPage(display_name="vishag",
+                         status_check=lambda: (False, "Microphone not found", []))
+    assert page._words_week.text() == "20"
+    assert "1 day" in page._streak.text()
+    assert page._recent_lay.count() == 1          # one recent dictation row
+    assert page._apps.text() == "Mostly in VS Code"
+    assert page._pill._text.text() == "Microphone not found"
+    page.set_fix_count(0)
+    assert page._fixes.isHidden()
+    page.set_fix_count(3)
+    assert page._fixes_title.text() == "Waveform learned 3 word fixes"
+    page.set_groq_enabled(False)
+    assert page._groq_line.isHidden()
     assert greeting("vishag", datetime(2026, 1, 1, 9)) == "Good morning, vishag"
+    assert apps_line(["Chrome", "Slack"]) == "Mostly in Chrome and Slack"
+
+
+def test_week_stats_and_hours():
+    today = date(2026, 12, 25)  # a Friday
+    noon = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+    entries = [_entry("a b c", days_ago=0, today=noon, app="Chrome"),
+               _entry("d e", days_ago=3, today=noon),          # Tuesday
+               _entry("old", days_ago=9, today=noon)]          # last week
+    wk = S.week(entries, today=today)
+    assert wk.words == 5
+    assert [d.weekday() for d, _ in wk.per_day] == list(range(7))
+    assert wk.per_day[4][1] == 3 and wk.per_day[1][1] == 2
+    assert wk.top_apps == ["Chrome"]
+    assert S.format_hours(30 * 60) == ("30", "min")
+    assert S.format_hours(2 * 3600) == ("2", "hours")
+    assert S.format_hours(1.8 * 3600) == ("1.8", "hours")

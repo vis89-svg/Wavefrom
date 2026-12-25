@@ -101,3 +101,49 @@ def format_count(n: int) -> str:
     if n >= 10000:
         return f"{n / 1000:.1f}k".replace(".0k", "k")
     return f"{n:,}"
+
+
+@dataclass
+class Week:
+    """This calendar week (Monday to Sunday) for the Dashboard."""
+    words: int = 0
+    time_saved_secs: float = 0.0
+    per_day: list[tuple[date, int]] = field(default_factory=list)  # Mon..Sun
+    top_apps: list[str] = field(default_factory=list)
+
+
+def _saved_secs(entry: dict, words: int) -> float:
+    duration = entry.get("duration")
+    speak = duration if duration and duration > 0 else words / FALLBACK_SPEAK_WPM * 60
+    return max(0.0, words / TYPING_WPM * 60 - speak)
+
+
+def week(entries: list[dict], today: date | None = None) -> Week:
+    today = today or date.today()
+    monday = today - timedelta(days=today.weekday())
+    days = [monday + timedelta(days=i) for i in range(7)]
+    per_day: Counter[date] = Counter()
+    per_app: Counter[str] = Counter()
+    w = Week()
+    for e in entries:
+        d = entry_day(e)
+        if d is None or not (monday <= d <= today):
+            continue
+        words = word_count(e.get("text", ""))
+        per_day[d] += words
+        w.words += words
+        w.time_saved_secs += _saved_secs(e, words)
+        if e.get("app"):
+            per_app[e["app"]] += words
+    w.per_day = [(d, per_day.get(d, 0)) for d in days]
+    w.top_apps = [a for a, _ in per_app.most_common(2)]
+    return w
+
+
+def format_hours(secs: float) -> tuple[str, str]:
+    """Big-number form for the Dashboard: ('42', 'min') or ('1.8', 'hours')."""
+    mins = max(0.0, secs) / 60
+    if mins < 60:
+        return f"{mins:.0f}", "min"
+    hours = mins / 60
+    return f"{hours:.1f}".replace(".0", ""), "hour" if hours < 1.05 else "hours"

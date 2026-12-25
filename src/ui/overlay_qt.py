@@ -1,18 +1,21 @@
-"""Persistent dock overlay: idle dots -> one box that changes shape (PySide6).
+"""Persistent dock overlay: idle logo -> one box that changes shape (PySide6).
 
 A single always-on-top window anchored bottom-center, just above the taskbar:
-  1. **Idle** -- three small pen-point dots (black, ash grey ring), always
-     visible and click-through. Hovering pulls a mic out of the right dot.
-  2. **Recording** -- the dots merge and stretch into a compact rounded box
-     (about 5.25 x 1.35 cm): status dot, live waveform and timer; an X
-     (stop)
-     appears on hover.
-  3. **Busy** -- the same box shows a spinning ring with Transcribing /
-     Cleaning up / Updating.
-  4. **Done** -- the same box doubles to 10.5 x 2.7 cm to show the text
-     (scrolls when long) with Polish / Send / Copy, an expand button (16 x 6 cm,
-     remembered) and close. It shrinks back to the dots after 10 s unless
-     the mouse is over it.
+  1. **Idle** -- the bare Waveform logo: 29 thin grey bars (a still frame of
+     the installer waveform), no box or border. Hovering turns the bars
+     silver, sets them gently waving and slides a round mic out on the
+     right; clicking the logo or the mic starts live typing.
+  2. **Recording** -- the logo grows into a compact black box (about
+     5.25 x 1.35 cm): pulsing white dot, bigger silver bars that follow your
+     voice, and a timer; hands-free mode also shows a small stop X.
+  3. **Busy** -- the same box shows a spinner with Transcribing / Cleaning
+     up / Updating.
+  4. **Done** -- the box doubles to 10.5 x 2.7 cm and the text fills it
+     (scrolling under the buttons when long). Top right: an X inside a ring
+     that fills over 10 s, then the box closes (hover does not pause it). Bottom
+     right: translucent icon buttons (Polish only when Groq is on, Send,
+     Copy, Expand to 16 x 6 cm, for that box only); short results such as
+     "Copied" show as a small tag bottom left.
 
 Sizes are in centimetres, converted from the screen's real dimensions, so
 the box measures the same with a ruler on any display.
@@ -33,6 +36,7 @@ from PySide6.QtCore import (QEasingCurve, QElapsedTimer, QPointF, QRect,
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFontMetrics, QPainter,
                            QPainterPath, QPen)
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QFrame,
     QHBoxLayout,
@@ -43,6 +47,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from src.ui.theme import LOGO_T, WAVE_BARS, silver_gradient, wave_shape
 
 log = logging.getLogger(__name__)
 
@@ -63,14 +69,15 @@ else:
 
 
 # ── State helpers ─────────────────────────────────────────────────────────────
+# Silver theme: white/grey for every working state, soft red only for errors.
 _STATE_COLORS = {
-    "recording": "#e5484d",
-    "transcribing": "#f5a623",
-    "cleaning": "#4a90d9",
-    "updating": "#c8744f",
-    "done": "#30a46c",
-    "error": "#e5484d",
-    "idle": "#8a8f98",
+    "recording": "#e6e6e6",
+    "transcribing": "#e6e6e6",
+    "cleaning": "#e6e6e6",
+    "updating": "#e6e6e6",
+    "done": "#cfcfcf",
+    "error": "#F09595",
+    "idle": "#8a8a8a",
 }
 _BUSY_LABELS = {
     "transcribing": "Transcribing…",
@@ -79,9 +86,9 @@ _BUSY_LABELS = {
 }
 
 _LEVEL_DECAY = 0.85
-_BAR_COUNT = 18
+_BAR_COUNT = 18           # level history kept for the recording bars
 _AUTO_DISMISS_MS = 10000
-_NOTICE_COLOR = "#d9a441"  # warnings shown in the box (always worded)
+_NOTICE_COLOR = "#F09595"  # warnings shown in the box (always worded)
 
 # ── Box geometry (centimetres, converted per screen) ─────────────────────────
 _TEXT_CM = 10.5           # text box width
@@ -90,36 +97,49 @@ _REC_CM = 5.25            # recording / busy box width
 _REC_H_CM = 1.35          # recording / busy box height
 _WIDE_CM = 16.0           # expanded box width
 _WIDE_H_CM = 6.0          # expanded box height
-_STRIP_CM = 0.9           # button strip height in the expanded box
-_COMPACT_STRIP_CM = 0.62  # slimmer strip if the text box is under 2 cm tall
-_RADIUS = 16.0            # corner radius of the box (px)
+_STRIP_CM = 0.9           # (kept for callers) strip height in the old layout
+_COMPACT_STRIP_CM = 0.62
+_RADIUS = 14.0            # corner radius of the box (px)
 
-_DOT_PX = 8               # idle dot diameter (logical px; scales with Windows DPI)
-_DOT_GAP_RATIO = 0.75     # gap between dots, relative to the diameter
-_DOT_BORDER = 1.5         # ring around each idle dot
-_MERGE_PHASE = 0.35       # morph progress spent sliding the dots together
+_DOT_PX = 8               # morph seed size: the box grows from this square
+_DOT_GAP_RATIO = 0.75
+_DOT_BORDER = 1.5
+_MERGE_PHASE = 0.35       # morph progress spent fading the logo out
 _MARGIN = 3               # antialiasing room around the painted box
 _TASKBAR_GAP = 14         # px between the box and the taskbar
 _OPEN_MS = 340
 _CLOSE_MS = 280
 _RESIZE_MS = 200
 
-# Hover mic: a droplet that pulls out of the right-hand dot.
-_MIC_D = 22               # mic button diameter
-_MIC_GAP = 8              # space between the right dot and the settled mic
-_MIC_OUT_MS = 460
-_MIC_IN_MS = 300
-_NECK_SNAP = 0.55         # mic progress at which the liquid neck snaps
-_HOVER_POLL_MS = 50       # idle dots are click-through, so poll the cursor
+# Idle logo: 29 thin bars, about 64 x 15 px, the still frame at LOGO_T.
+_LOGO_BAR_W = 1.2
+_LOGO_STEP = 2.2          # bar + gap
+_LOGO_MAX_H = 15.0
+_LOGO_W = WAVE_BARS * _LOGO_STEP
+_LOGO_H = 20.0            # canvas height reserved for the logo
+_LOGO_GREY = QColor("#9a9a9a")
+_WAVE_FPS_MS = 33         # hover wave / recording bars frame interval
+
+# Hover mic: a small round button that slides out to the right of the logo.
+_MIC_D = 24               # mic button diameter
+_MIC_GAP = 8              # space between the logo and the settled mic
+_MIC_SLIDE = 22.0         # px it slides in from
+_MIC_OUT_MS = 400
+_MIC_IN_MS = 260
+_NECK_SNAP = 0.55         # (kept for mic_drop)
+_HOVER_POLL_MS = 50       # idle logo is click-through on Windows: poll cursor
 _HOVER_PAD = 8            # how close the cursor must get to wake the mic
-_MIC_ICON = QColor("#8a8a8a")
-_MIC_ICON_HOT = QColor("#d6d6d6")
-_MIC_FILL_HOT = QColor(26, 26, 26)
+_MIC_ICON = QColor("#e6e6e6")
+_MIC_ICON_HOT = QColor("#ffffff")
+_MIC_FILL = QColor("#0b0b0b")
+_MIC_FILL_HOT = QColor("#1a1a1a")
+_MIC_RING = QColor(138, 138, 138, 140)
+_MIC_RING_HOT = QColor("#cfcfcf")
 
 _DOT_FILL = QColor(0, 0, 0)
-_DOT_RING = QColor("#8A8A8A")  # ash grey
-_BOX_FILL = QColor(26, 26, 26, 250)
-_BOX_BORDER = QColor(255, 255, 255, 34)
+_DOT_RING = QColor("#8A8A8A")
+_BOX_FILL = QColor("#0b0b0b")
+_BOX_BORDER = QColor("#2a2a2a")
 
 
 def _lerp(a: float, b: float, t: float) -> float:
@@ -194,11 +214,34 @@ def mic_drop(m: float, dot: float, mic_d: float = _MIC_D):
     return dx, r, neck
 
 
-def idle_half_width(dot: float, mic_d: float = _MIC_D) -> float:
-    """Half the idle canvas width: dots centred, room for the mic on the
-    right (mirrored on the left so the dots stay centred on screen)."""
-    offset = dot * (1 + _DOT_GAP_RATIO)
-    return offset + dot / 2 + _MIC_GAP + mic_d + 4  # +4: landing overshoot
+def idle_half_width(dot: float = _DOT_PX, mic_d: float = _MIC_D) -> float:
+    """Half the idle canvas width: logo centred, room for the mic on the
+    right (mirrored on the left so the logo stays centred)."""
+    return _LOGO_W / 2 + _MIC_GAP + mic_d + 4  # +4: landing overshoot
+
+
+def paint_logo(p: QPainter, cx: float, cy: float, t: float = LOGO_T,
+               silver: bool = False, alpha: float = 1.0, scale: float = 1.0) -> None:
+    """The bare idle logo: 29 thin bars centred at (cx, cy). Grey with a
+    faint dark edge (so it shows on light backgrounds too), or silver."""
+    x0 = cx - _LOGO_W / 2 + (_LOGO_STEP - _LOGO_BAR_W) / 2
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    for i in range(WAVE_BARS):
+        h, env = wave_shape(i, t)
+        bh = max(2.0, h * _LOGO_MAX_H * scale)
+        r = QRectF(x0 + i * _LOGO_STEP, cy - bh / 2, _LOGO_BAR_W, bh)
+        a = alpha * (0.45 + 0.55 * env)
+        if a <= 0.01:
+            continue
+        p.setOpacity(a * 0.22)
+        p.setBrush(QColor(0, 0, 0))
+        p.drawRoundedRect(r.adjusted(-0.4, -0.4, 0.4, 0.4), 0.8, 0.8)
+        p.setOpacity(a)
+        p.setBrush(QBrush(silver_gradient(r.top(), r.bottom())) if silver
+                   else QBrush(_LOGO_GREY))
+        p.drawRoundedRect(r, 0.6, 0.6)
+    p.restore()
 
 
 def draw_mic_icon(p: QPainter, c: QPointF, r: float, color: QColor) -> None:
@@ -289,11 +332,19 @@ def _set_window_ex_style(hwnd: int, interactive: bool) -> None:
 
 # ── Painted widgets ───────────────────────────────────────────────────────────
 class WaveformBars(QWidget):
-    """Thin white level bars fed by set_level(db)."""
+    """Recording bars: the logo's 29-bar shape, bigger and silver, moving
+    with time and scaled by the live mic level fed through push_level(db)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._levels: list[float] = [-70.0] * _BAR_COUNT
+        self._amp = 0.12
+        self._bar_w = 2.5
+        self._gap = 2.2
+        self._t0 = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(_WAVE_FPS_MS)
+        self._timer.timeout.connect(self._frame)
         self.setFixedHeight(18)
         self.setMinimumWidth(24)
 
@@ -301,9 +352,24 @@ class WaveformBars(QWidget):
         self.setFixedHeight(h)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
+    def set_bar_size(self, bar_w: float, gap: float) -> None:
+        self._bar_w, self._gap = bar_w, gap
+
     def reset(self) -> None:
         self._levels = [-70.0] * _BAR_COUNT
+        self._amp = 0.12
         self.update()
+
+    def start(self) -> None:
+        self._t0 = time.monotonic()
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    @property
+    def animating(self) -> bool:
+        return self._timer.isActive()
 
     def push_level(self, db: float) -> None:
         self._levels.append(float(db))
@@ -316,19 +382,36 @@ class WaveformBars(QWidget):
         self._levels = [-70.0 + (v + 70.0) * _LEVEL_DECAY for v in self._levels]
         self.update()
 
+    def level_fraction(self) -> float:
+        """0 (silence) .. 1 (loud) from the last few level readings."""
+        recent = max(self._levels[-3:])
+        return max(0.0, min(1.0, (recent + 70.0) / 60.0))
+
+    def _frame(self) -> None:
+        target = 0.12 + 0.88 * self.level_fraction()
+        self._amp += (target - self._amp) * 0.35
+        self.update()
+
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        step = w / _BAR_COUNT
-        bw = max(2.0, step * 0.45)
+        n = WAVE_BARS
+        bw, gap = self._bar_w, self._gap
+        total = n * bw + (n - 1) * gap
+        if total > w:  # squeeze to fit a narrow box
+            k = w / total
+            bw, gap, total = bw * k, gap * k, w
+        x0 = (w - total) / 2
+        t = (time.monotonic() - self._t0) * 2.2
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(QColor(255, 255, 255, 225)))
-        for i, db in enumerate(self._levels):
-            frac = max(0.0, min(1.0, (db + 70.0) / 60.0))
-            bar_h = max(3.0, frac * h)
-            p.drawRoundedRect(QRectF(i * step, (h - bar_h) / 2, bw, bar_h),
-                              bw / 2, bw / 2)
+        for i in range(n):
+            sh, env = wave_shape(i, t)
+            bh = max(2.0, sh * h * self._amp)
+            y = (h - bh) / 2
+            p.setOpacity(0.45 + 0.55 * env)
+            p.setBrush(QBrush(silver_gradient(y, y + bh)))
+            p.drawRoundedRect(QRectF(x0 + i * (bw + gap), y, bw, bh), bw / 2, bw / 2)
 
 
 class StatusDot(QWidget):
@@ -336,7 +419,7 @@ class StatusDot(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedSize(10, 10)
+        self.setFixedSize(8, 8)
         self._color = QColor(_STATE_COLORS["idle"])
         self._pulse = False
         self._t0 = time.monotonic()
@@ -360,11 +443,11 @@ class StatusDot(QWidget):
         c = QColor(self._color)
         if self._pulse:
             phase = (time.monotonic() - self._t0) % 1.2 / 1.2
-            c.setAlphaF(0.55 + 0.45 * (0.5 + 0.5 * math.cos(phase * 2 * math.pi)))
+            c.setAlphaF(0.3 + 0.7 * (0.5 + 0.5 * math.cos(phase * 2 * math.pi)))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(c))
-        d = self.width() - 2
-        p.drawEllipse(QRectF(1, 1, d, d))
+        d = self.width() - 1
+        p.drawEllipse(QRectF(0.5, 0.5, d, d))
 
 
 class Spinner(QWidget):
@@ -398,59 +481,113 @@ class Spinner(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         size = self.width()
-        stroke = max(2.0, size / 7.0)
+        stroke = max(1.5, size / 9.0)
         r = QRectF(stroke, stroke, size - 2 * stroke, size - 2 * stroke)
-        track = QColor(255, 255, 255, 40)
-        p.setPen(QPen(track, stroke))
+        p.setPen(QPen(QColor("#2a2a2a"), stroke))
         p.drawEllipse(r)
         pen = QPen(self._color, stroke)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
-        angle = int(((time.monotonic() - self._t0) % 0.9) / 0.9 * 360)
-        p.drawArc(r, (90 - angle) * 16, -100 * 16)
+        angle = int(((time.monotonic() - self._t0) % 0.8) / 0.8 * 360)
+        p.drawArc(r, (90 - angle) * 16, -90 * 16)
+
+
+class RingCloseButton(QAbstractButton):
+    """X inside a circle whose border fills as the auto-close countdown runs."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(26, 26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._progress = 0.0
+
+    def set_progress(self, v: float) -> None:
+        v = max(0.0, min(1.0, v))
+        if abs(v - self._progress) > 1e-4:
+            self._progress = v
+            self.update()
+
+    @property
+    def progress(self) -> float:
+        return self._progress
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = self.width()
+        c = QPointF(s / 2, s / 2)
+        r = s / 2 - 2
+        hot = self.underMouse()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(40, 40, 40, 190) if hot else QColor(24, 24, 24, 160))
+        p.drawEllipse(c, r + 1, r + 1)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 36), 1.5))
+        p.drawEllipse(c, r, r)
+        if self._progress > 0:
+            pen = QPen(QColor("#e6e6e6"), 1.5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), 90 * 16,
+                      int(-360 * 16 * self._progress))
+        pen = QPen(QColor("#ffffff" if hot else "#e6e6e6"), 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        k = 3.5
+        p.drawLine(QPointF(c.x() - k, c.y() - k), QPointF(c.x() + k, c.y() + k))
+        p.drawLine(QPointF(c.x() + k, c.y() - k), QPointF(c.x() - k, c.y() + k))
 
 
 # ── Styles ────────────────────────────────────────────────────────────────────
-_SMALL_TEXT = "color: #c9ced6; font: 11px 'Inter'; background: transparent;"
-_ICON_ONLY_BTN = (
-    "QPushButton { background: transparent; color: #9aa0a9; border: none; "
-    "  border-radius: 7px; padding: 0 6px; font: 12px 'Inter'; }"
-    "QPushButton:hover { background: #2a2a2a; color: #ffffff; }"
-    "QPushButton:disabled { color: #555a63; }"
+_SMALL_TEXT = "color: #8a8a8a; font: 11px 'Inter'; background: transparent;"
+_GLASS_BTN = (
+    "QPushButton { background: rgba(24,24,24,160); border: 1px solid rgba(255,255,255,20);"
+    "  border-radius: 8px; padding: 0; }"
+    "QPushButton:hover { background: rgba(40,40,40,195); }"
+    "QPushButton:disabled { background: rgba(24,24,24,110); }"
 )
-_TEXT_STYLE = "color: #ececec; font: 13px 'Inter'; background: transparent;"
-_STATUS_STYLE = "font: 11px 'Inter'; background: transparent;"
-_SCROLLBAR_W = 6
+_STOP_BTN = (
+    "QPushButton { background: transparent; border: none; border-radius: 6px; padding: 0; }"
+    "QPushButton:hover { background: #1c1c1c; }"
+)
+_TEXT_STYLE = "color: #e6e6e6; font: 13px 'Inter'; background: transparent;"
+_TOAST_STYLE = ("font: 11px 'Inter'; background: rgba(24,24,24,170);"
+                " border-radius: 6px; padding: 3px 8px;")
 _SCROLL_STYLE = (
     "QScrollArea { background: transparent; border: none; }"
     "QScrollArea > QWidget > QWidget { background: transparent; }"
-    f"QScrollBar:vertical {{ background: transparent; width: {_SCROLLBAR_W}px; margin: 0; }}"
-    "QScrollBar::handle:vertical { background: #3a3f48; border-radius: 3px; min-height: 24px; }"
-    "QScrollBar::handle:vertical:hover { background: #555b66; }"
-    "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-    "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"
 )
-_BODY_PAD_X = 14
-_BODY_PAD_TOP = 12
-_BODY_PAD_BOTTOM = 8
+# Text padding inside the done box: the right side leaves room for the
+# ring X, the bottom for the buttons (long text scrolls under them).
+_TXT_PAD_L, _TXT_PAD_T, _TXT_PAD_R, _TXT_PAD_B = 16, 13, 46, 40
+_BODY_PAD_X = 14  # (kept for callers)
 
 
-def _icon_button(icon: str, tip: str, size: int = 14) -> QPushButton:
+def _glass_button(icon: str, tip: str, size: int = 15) -> QPushButton:
     from src.ui.icons import button_icon
     b = QPushButton()
-    b.setIcon(button_icon(icon, size, "#9aa0a9", "#ffffff"))
+    b.setIcon(button_icon(icon, size, "#d0d0d0", "#ffffff"))
     b.setIconSize(QSize(size, size))
-    b.setStyleSheet(_ICON_ONLY_BTN)
+    b.setStyleSheet(_GLASS_BTN)
     b.setToolTip(tip)
-    b.setFixedHeight(26)
+    b.setFixedSize(28, 28)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     return b
 
 
 # ── Box content ───────────────────────────────────────────────────────────────
 class _BoxContent(QWidget):
-    """Everything inside the box: an optional text body on top, then the
-    bottom strip, whose contents depend on the mode (rec / busy / done)."""
+    """Everything inside the box. Recording / busy: one row (dot, bars,
+    timer / spinner, label). Done: the text fills the box, with the ring X,
+    the glass buttons and the result tag floating on top of it."""
 
     def __init__(self, strip_h: int, rec_h: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -458,49 +595,41 @@ class _BoxContent(QWidget):
         self._strip_h = strip_h
         self._rec_h = rec_h
         self._full_text = ""
+        self._mode = "rec"
+        self._extra_bottom = 0
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        # Body: text + status line (done only)
+        # Body (done): the text, scrolling under the floating controls.
         self._body = QWidget()
         body = QVBoxLayout(self._body)
         self._body_lay = body
-        body.setContentsMargins(_BODY_PAD_X, _BODY_PAD_TOP, _BODY_PAD_X - 4,
-                                _BODY_PAD_BOTTOM)
-        body.setSpacing(6)
+        body.setContentsMargins(0, 0, 0, 0)
         self._text = QLabel("")
         self._text.setStyleSheet(_TEXT_STYLE)
         self._text.setWordWrap(True)
         self._text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._text.setContentsMargins(_TXT_PAD_L, _TXT_PAD_T, _TXT_PAD_R, _TXT_PAD_B)
         self._scroll = QScrollArea()
         self._scroll.setWidget(self._text)
         self._scroll.setWidgetResizable(True)
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet(_SCROLL_STYLE)
         self._scroll.viewport().setAutoFillBackground(False)
         body.addWidget(self._scroll)
-        self._status = QLabel("")
-        self._status.setWordWrap(True)
-        self._status.setStyleSheet(_STATUS_STYLE)
-        self._status.hide()
-        body.addWidget(self._status)
         lay.addWidget(self._body)
 
-        self._divider = QFrame()
-        self._divider.setFixedHeight(1)
-        self._divider.setStyleSheet("background: #2a2a2a; border: none;")
-        lay.addWidget(self._divider)
-
-        # Bottom strip
+        # Row (recording / busy)
         self._strip = QWidget()
-        self._strip.setFixedHeight(strip_h)
+        self._strip.setFixedHeight(rec_h)
         row = QHBoxLayout(self._strip)
         self._row = row
-        row.setContentsMargins(12, 0, 8, 0)
-        row.setSpacing(6)
+        row.setContentsMargins(16, 0, 12, 0)
+        row.setSpacing(10)
         self._dot = StatusDot()
         row.addWidget(self._dot, alignment=Qt.AlignmentFlag.AlignVCenter)
         self._waveform = WaveformBars()
@@ -511,25 +640,39 @@ class _BoxContent(QWidget):
         self._busy_lbl.setStyleSheet(_SMALL_TEXT)
         self._busy_lbl.setToolTip("Please don't type until it finishes")
         row.addWidget(self._busy_lbl, stretch=1, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._polish_btn = _icon_button("sparkle", "Polish — rewrite more cleanly")
-        self._send_btn = _icon_button("send", "Send — type it again at the cursor")
-        self._clip_btn = _icon_button("copy", "Copy to clipboard")
-        for b in (self._polish_btn, self._send_btn, self._clip_btn):
-            row.addWidget(b, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._done_stretch = QWidget()
-        self._done_stretch.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                         QSizePolicy.Policy.Preferred)
-        row.addWidget(self._done_stretch)
         self._timer_lbl = QLabel("0:00")
         self._timer_lbl.setStyleSheet(_SMALL_TEXT)
         self._timer_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self._timer_lbl, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._expand_btn = _icon_button("expand", "Make wider")
-        row.addWidget(self._expand_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
-        self._x_btn = _icon_button("close", "Close", 10)
-        self._x_btn.setFixedSize(22, 22)
-        row.addWidget(self._x_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        from src.ui.icons import button_icon
+        self._stop_btn = QPushButton()
+        self._stop_btn.setIcon(button_icon("close", 10, "#8a8a8a", "#ffffff"))
+        self._stop_btn.setIconSize(QSize(10, 10))
+        self._stop_btn.setStyleSheet(_STOP_BTN)
+        self._stop_btn.setFixedSize(20, 20)
+        self._stop_btn.setToolTip("Stop recording")
+        self._stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        row.addWidget(self._stop_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
         lay.addWidget(self._strip)
+
+        # Floating controls (done)
+        self._x_btn = RingCloseButton(self)
+        self._x_btn.setToolTip("Close")
+        self._actions = QWidget(self)
+        self._actions.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        arow = QHBoxLayout(self._actions)
+        arow.setContentsMargins(0, 0, 0, 0)
+        arow.setSpacing(5)
+        self._polish_btn = _glass_button("sparkle", "Polish — rewrite more cleanly")
+        self._send_btn = _glass_button("send", "Send — type it again at the cursor")
+        self._clip_btn = _glass_button("copy", "Copy")
+        self._expand_btn = _glass_button("expand", "Make bigger")
+        for b in (self._polish_btn, self._send_btn, self._clip_btn, self._expand_btn):
+            arow.addWidget(b)
+        self._status = QLabel("", self)
+        self._status.setWordWrap(True)
+        self._status.setStyleSheet(f"color: #cfcfcf; {_TOAST_STYLE}")
+        self._status.hide()
 
         self.set_mode("rec")
 
@@ -539,111 +682,110 @@ class _BoxContent(QWidget):
         self._mode = mode
         rec, busy, done = mode == "rec", mode == "busy", mode == "done"
         self._body.setVisible(done)
-        self._divider.setVisible(done)
+        self._strip.setVisible(not done)
         self._dot.setVisible(rec)
         self._waveform.setVisible(rec)
         self._timer_lbl.setVisible(rec)
+        if rec:
+            self._waveform.start()
+        else:
+            self._waveform.stop()
+        self._stop_btn.setVisible(False)  # recording: shown on hover only
         self._spinner.setVisible(busy)
         self._busy_lbl.setVisible(busy)
         if busy:
             self._spinner.start()
         else:
             self._spinner.stop()
-        for b in (self._polish_btn, self._send_btn, self._clip_btn,
-                  self._expand_btn, self._done_stretch):
-            b.setVisible(done)
+        self._x_btn.setVisible(done)
+        self._actions.setVisible(done)
         # Polish needs the Groq LLM; hidden when Groq is switched off.
-        self._polish_btn.setVisible(done and getattr(self, "polish_available", True))
-        self._x_btn.setVisible(done)  # recording: shown on hover only
+        self._polish_btn.setVisible(getattr(self, "polish_available", True))
+        self._status.setVisible(done and bool(self._status.text()))
         self._apply_mode_sizes(big=not done)
+        self._place_floating()
 
     def set_sizes(self, strip_h: int, rec_h: int) -> None:
         self._strip_h, self._rec_h = strip_h, rec_h
         self._apply_mode_sizes(big=self._mode != "done")
 
-    def set_done_layout(self, compact: bool, strip_h: int) -> None:
-        """Compact text box: slimmer strip and padding so a line of text fits;
-        expanded box: roomier strip and padding."""
-        self._strip.setFixedHeight(strip_h)
-        if compact:
-            self._body_lay.setContentsMargins(12, 6, 8, 2)
-        else:
-            self._body_lay.setContentsMargins(_BODY_PAD_X, _BODY_PAD_TOP,
-                                              _BODY_PAD_X - 4, _BODY_PAD_BOTTOM)
-        btn_h = min(26, strip_h - 4)
-        for b in (self._polish_btn, self._send_btn, self._clip_btn, self._expand_btn):
-            b.setFixedHeight(btn_h)
-
-    def status_height(self, box_w: int) -> int:
-        if not self._status.text():
-            return 0
-        self._status.ensurePolished()
-        sfm = QFontMetrics(self._status.font())
-        return 6 + sfm.boundingRect(
-            QRect(0, 0, max(20, box_w - 2 * _BODY_PAD_X), 1000),
-            int(Qt.TextFlag.TextWordWrap), self._status.text()).height()
-
     def _apply_mode_sizes(self, big: bool) -> None:
-        """The recording/busy box is large; the text box's strip is slim."""
-        if big:
-            h = self._rec_h
-            k = h / 40.0  # scale relative to the original 40 px strip
-            self._strip.setFixedHeight(h)
-            self._row.setContentsMargins(int(18 * k), 0, int(12 * k), 0)
-            self._row.setSpacing(int(10 * k))
-            self._dot.setFixedSize(int(10 * k), int(10 * k))
-            self._waveform.set_height(int(18 * k))
-            self._spinner.setFixedSize(int(14 * k), int(14 * k))
-            font_px = max(11, int(11 * k * 0.75))
-            self._timer_lbl.setStyleSheet(
-                f"color: #c9ced6; font: 500 {font_px}px 'Inter'; background: transparent;")
-            self._busy_lbl.setStyleSheet(
-                f"color: #c9ced6; font: 500 {font_px}px 'Inter'; background: transparent;")
-            self._x_btn.setFixedSize(int(22 * k * 0.8), int(22 * k * 0.8))
-        else:
-            self._strip.setFixedHeight(self._strip_h)
-            self._row.setContentsMargins(12, 0, 8, 0)
-            self._row.setSpacing(6)
-            self._dot.setFixedSize(10, 10)
-            self._waveform.set_height(18)
-            self._spinner.setFixedSize(14, 14)
-            self._timer_lbl.setStyleSheet(_SMALL_TEXT)
-            self._busy_lbl.setStyleSheet(_SMALL_TEXT)
-            self._x_btn.setFixedSize(22, 22)
+        """Scale the recording row with the box height (50 px design)."""
+        if not big:
+            return
+        h = self._rec_h
+        k = h / 50.0
+        self._strip.setFixedHeight(h)
+        self._row.setContentsMargins(int(16 * k), 0, int(12 * k), 0)
+        self._row.setSpacing(int(10 * k))
+        d = max(6, int(round(7 * k)))
+        self._dot.setFixedSize(d, d)
+        self._waveform.set_height(int(34 * k))
+        self._waveform.set_bar_size(2.5 * k, 2.2 * k)
+        self._spinner.setFixedSize(int(14 * k), int(14 * k))
+        font_px = max(11, int(round(11 * k)))
+        style = f"color: #8a8a8a; font: {font_px}px 'Inter'; background: transparent;"
+        self._timer_lbl.setStyleSheet(style)
+        self._busy_lbl.setStyleSheet(
+            f"color: #b0b0b0; font: {max(12, int(round(12 * k)))}px 'Inter';"
+            " background: transparent;")
 
     def set_wide(self, wide: bool) -> None:
-        """Wide box: buttons get their labels; compact: icons only."""
+        """Swap the expand / collapse icon (buttons stay icon-only)."""
         from src.ui.icons import button_icon
-        labels = ((self._polish_btn, "Polish"), (self._send_btn, "Send"),
-                  (self._clip_btn, "Copy"))
-        for b, text in labels:
-            if b.isEnabled() or not b.text():
-                b.setText(f" {text}" if wide else "")
         self._expand_btn.setIcon(button_icon("collapse" if wide else "expand",
-                                             14, "#9aa0a9", "#ffffff"))
-        self._expand_btn.setToolTip("Make narrower" if wide else "Make wider")
+                                             15, "#d0d0d0", "#ffffff"))
+        self._expand_btn.setToolTip("Make smaller" if wide else "Make bigger")
 
     def set_text(self, text: str) -> None:
         self._full_text = (text or "").strip()
         self._text.setText(self._full_text)
         self._scroll.verticalScrollBar().setValue(0)
 
-    def set_status(self, text: str, color: str = "#8a8f98") -> None:
+    def set_status(self, text: str, color: str = "#cfcfcf") -> None:
         self._status.setText(text)
-        self._status.setStyleSheet(f"color: {color}; {_STATUS_STYLE}")
-        self._status.setVisible(bool(text))
+        self._status.setStyleSheet(f"color: {color}; {_TOAST_STYLE}")
+        self._status.setVisible(bool(text) and self._mode == "done")
+        self._place_floating()
+
+    def status_height(self, box_w: int) -> int:
+        """Extra height a multi-line notice needs beyond one tag line."""
+        if not self._status.text():
+            return 0
+        self._status.ensurePolished()
+        w = self._status_width(box_w)
+        h = self._status.heightForWidth(w)
+        if h <= 0:
+            h = self._status.sizeHint().height()
+        one = QFontMetrics(self._status.font()).lineSpacing() + 6
+        return max(0, h - one)
+
+    def _status_width(self, box_w: int) -> int:
+        self._actions.adjustSize()
+        return max(60, box_w - self._actions.width() - 32)
 
     def fit_body(self, box_w: int, body_h: int) -> None:
-        """Give the text area whatever the fixed-size box leaves after the
-        padding and status line; longer text scrolls inside it."""
-        status_h = self.status_height(box_w)
-        self._text.ensurePolished()
-        fm = QFontMetrics(self._text.font())
-        m = self._body_lay.contentsMargins()
-        avail = body_h - m.top() - m.bottom() - status_h
-        # Whole lines only, so the last visible line is never cut in half.
-        lines = max(1, int((avail - 2) // fm.lineSpacing()))
-        self._scroll.setFixedHeight(lines * fm.lineSpacing() + 2)
+        """Bottom padding: room for the buttons plus any multi-line notice."""
+        self._extra_bottom = self.status_height(box_w)
+        self._text.setContentsMargins(_TXT_PAD_L, _TXT_PAD_T, _TXT_PAD_R,
+                                      _TXT_PAD_B + self._extra_bottom)
+
+    def _place_floating(self) -> None:
+        w, h = self.width(), self.height()
+        self._x_btn.move(w - 8 - self._x_btn.width(), 8)
+        self._actions.adjustSize()
+        self._actions.move(w - 8 - self._actions.width(), h - 8 - self._actions.height())
+        if self._status.text():
+            sw = self._status_width(w)
+            self._status.setMaximumWidth(sw)
+            self._status.adjustSize()
+            self._status.move(12, h - 12 - self._status.height())
+        for wdg in (self._actions, self._status, self._x_btn):
+            wdg.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._place_floating()
 
 
 # ── Main overlay widget ──────────────────────────────────────────────────────
@@ -699,7 +841,11 @@ class OverlayWindow(QWidget):
         self._rec_w = self._rec_h = self._strip_h = self._compact_strip_h = 0
         self._text_w = self._text_h = self._wide_w = self._wide_h = 0
         self._compute_sizes()
-        self._expanded = load_expanded_pref()
+        # Every text box opens collapsed; Expand only affects that box.
+        self._expanded = False
+        # "hold" (Ctrl+Win, stops when the keys are let go: no X) or
+        # "tap" (hands-free: shows an X to stop it). Set by main.py.
+        self._rec_mode = "hold"
 
         # Morph state: t (0 = dots, 1 = box) and the box's current size.
         self._dot = _DOT_PX
@@ -720,11 +866,26 @@ class OverlayWindow(QWidget):
 
         self._dismiss_timer = QTimer(self)
         self._dismiss_timer.setSingleShot(True)
+        self._dismiss_timer.setTimerType(Qt.TimerType.PreciseTimer)  # ring accuracy
         self._dismiss_timer.timeout.connect(self._on_auto_dismiss)
 
         self._hover_timer = QTimer(self)
         self._hover_timer.setInterval(_HOVER_POLL_MS)
         self._hover_timer.timeout.connect(self._poll_hover)
+
+        # Auto-close countdown: remaining ms (paused while hovered) and the
+        # ring around the X that shows it. The ring timer runs only while
+        # the countdown does.
+        self._dismiss_left = _AUTO_DISMISS_MS
+        self._ring_timer = QTimer(self)
+        self._ring_timer.setInterval(50)
+        self._ring_timer.timeout.connect(self._update_ring)
+
+        # Hover wave: the idle logo waves only while the cursor is on it.
+        self._wave_t0 = time.monotonic()
+        self._wave_timer = QTimer(self)
+        self._wave_timer.setInterval(_WAVE_FPS_MS)
+        self._wave_timer.timeout.connect(self.update)
 
     def _compute_sizes(self) -> None:
         screen = self.screen() or QApplication.primaryScreen()
@@ -765,6 +926,7 @@ class OverlayWindow(QWidget):
         self._sig_notice.connect(self._apply_notice, q)
         c = self._content
         c._x_btn.clicked.connect(self._on_x)
+        c._stop_btn.clicked.connect(self._on_x)
         c._polish_btn.clicked.connect(self._on_polish)
         c._send_btn.clicked.connect(self._on_send)
         c._clip_btn.clicked.connect(self._on_clipboard)
@@ -798,6 +960,11 @@ class OverlayWindow(QWidget):
 
     def set_stop_callback(self, callback) -> None:
         self._stop_callback = callback
+
+    def set_recording_mode(self, mode: str) -> None:
+        """Which hotkey started the next recording: "hold" or "tap".
+        Plain attribute write, safe from the hotkey thread."""
+        self._rec_mode = "tap" if mode == "tap" else "hold"
 
     def set_mic_callback(self, callback) -> None:
         """Called (on the GUI thread) when the hover mic is clicked."""
@@ -868,12 +1035,12 @@ class OverlayWindow(QWidget):
         self._session_id += 1
         self._pending_notice = ""
         self._sticky = False
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         c = self._content
         c.set_mode("rec")
-        c._x_btn.setEnabled(True)
-        c._x_btn.setToolTip("Stop recording")
-        c._x_btn.setVisible(self._hovered)
+        c._stop_btn.setEnabled(True)
+        # Hold mode stops when the keys are released, so no X there.
+        c._stop_btn.setVisible(self._rec_mode == "tap")
         c._dot.set_state(_STATE_COLORS["recording"], pulse=True)
         c._waveform.reset()
         c._timer_lbl.setText("0:00")
@@ -885,7 +1052,7 @@ class OverlayWindow(QWidget):
     def _show_busy(self, state: str) -> None:
         self._mode_state = state
         self._clock.stop()
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         c = self._content
         c.set_mode("busy")
         c._spinner.set_color(_STATE_COLORS.get(state, "#8a8f98"))
@@ -905,7 +1072,10 @@ class OverlayWindow(QWidget):
         self._pending_notice = ""
         self._polishing = False
         c._x_btn.setEnabled(True)
-        c._x_btn.setToolTip("Close")
+        self._dismiss_left = _AUTO_DISMISS_MS
+        self._stop_dismiss()
+        self._expanded = False
+        c._x_btn.set_progress(0.0)
         for b in (c._polish_btn, c._send_btn, c._clip_btn):
             b.setEnabled(True)
         c.set_wide(self._expanded)
@@ -923,24 +1093,21 @@ class OverlayWindow(QWidget):
 
     def _resize_to_done(self) -> None:
         w, h = self._done_size()
-        # Only a short text box (under 2 cm) needs the slimmer strip.
-        compact = not self._expanded and h < 2.0 * self._ppc
-        strip = self._compact_strip_h if compact else self._strip_h
-        self._content.set_done_layout(compact, strip)
-        if compact:
-            # The small box has room for one line; a notice/status line gets
-            # its own extra room instead of squeezing the text out.
+        if not self._expanded:
+            # The small box gets extra room for a multi-line notice instead
+            # of letting it cover the text.
             h += self._content.status_height(w)
-        self._content.fit_body(w, h - 1 - strip)
+        self._content.fit_body(w, h)
         self._animate_to(1.0, w, h)
 
     def _collapse_to_bar(self) -> None:
         """Shrink the box back into the three idle dots."""
         self._state = "idle"
         self._mode_state = "idle"
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         self._clock.stop()
         self._content._spinner.stop()
+        self._content._waveform.stop()
         self._content._dot.set_state(_STATE_COLORS["idle"], False)
         self._make_click_through()
         self._animate_to(0.0, self._box_w, self._box_h, _CLOSE_MS)
@@ -951,16 +1118,42 @@ class OverlayWindow(QWidget):
 
     # ── Dismiss / hover ─────────────────────────────────────────────────
     def _restart_dismiss(self) -> None:
-        if self._mode_state == "done" and not self._hovered and not self._sticky:
-            self._dismiss_timer.start(_AUTO_DISMISS_MS)
+        """Start the auto-close countdown. It runs straight through: hover
+        and Copy don't pause it (only Polish/Send and error notices keep
+        the box open)."""
+        if self._dismiss_timer.isActive():
+            self._update_ring()
+            return
+        if self._mode_state == "done" and not self._sticky:
+            left = self._dismiss_left if self._dismiss_left > 300 else 1500
+            self._dismiss_timer.start(left)
+            self._ring_timer.start()
+        self._update_ring()
+
+    def _pause_dismiss(self) -> None:
+        """Freeze the countdown (hover, or a button being used)."""
+        if self._dismiss_timer.isActive():
+            self._dismiss_left = max(0, self._dismiss_timer.remainingTime())
+        self._dismiss_timer.stop()
+        self._ring_timer.stop()
+        self._update_ring()
+
+    def _stop_dismiss(self) -> None:
+        self._dismiss_timer.stop()
+        self._ring_timer.stop()
+
+    def _update_ring(self) -> None:
+        x = self._content._x_btn
+        if self._sticky or self._mode_state != "done":
+            x.set_progress(0.0)
+            return
+        left = (self._dismiss_timer.remainingTime() if self._dismiss_timer.isActive()
+                else self._dismiss_left)
+        x.set_progress(1.0 - max(0, left) / _AUTO_DISMISS_MS)
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True
         self._pointer_inside = True
-        if self._mode_state == "recording":
-            self._content._x_btn.show()
-        if self._mode_state == "done":
-            self._dismiss_timer.stop()  # hovering keeps the box open
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
@@ -968,13 +1161,10 @@ class OverlayWindow(QWidget):
         self._pointer_inside = False
         if not IS_WINDOWS and self._at_rest():
             self._poll_hover()  # tuck the mic away right away
-        if self._mode_state == "recording":
-            self._content._x_btn.hide()
-        self._restart_dismiss()
         super().leaveEvent(event)
 
     def _on_auto_dismiss(self) -> None:
-        if self._mode_state == "done" and not self._hovered:
+        if self._mode_state == "done":
             self._collapse_to_bar()
 
     # ── Morph animation ─────────────────────────────────────────────────
@@ -1033,7 +1223,6 @@ class OverlayWindow(QWidget):
     # ── Expand ──────────────────────────────────────────────────────────
     def _on_expand(self) -> None:
         self._expanded = not self._expanded
-        save_expanded_pref(self._expanded)
         self._content.set_wide(self._expanded)
         if self._mode_state == "done":
             self._resize_to_done()
@@ -1042,10 +1231,22 @@ class OverlayWindow(QWidget):
     def _at_rest(self) -> bool:
         return self._state == "idle" and self._t == 0.0 and self._anim is None
 
+    def _logo_center(self) -> QPointF:
+        return QPointF(self.width() / 2, self.height() / 2)
+
+    def _mic_eased(self) -> float:
+        return _ease_out_back(self._mic_t, 0.9)
+
     def _mic_center(self) -> QPointF:
-        offset = self._dot * (1 + _DOT_GAP_RATIO)
-        dx, _, _ = mic_drop(self._mic_t, self._dot)
-        return QPointF(self.width() / 2 + offset + dx, self.height() / 2)
+        """Mic centre: slides in from the left as it appears."""
+        c = self._logo_center()
+        settled = c.x() + _LOGO_W / 2 + _MIC_GAP + _MIC_D / 2
+        return QPointF(settled - _MIC_SLIDE * (1 - self._mic_eased()), c.y())
+
+    def _over_logo(self, local: QPointF) -> bool:
+        c = self._logo_center()
+        return (abs(local.x() - c.x()) <= _LOGO_W / 2 + 2
+                and abs(local.y() - c.y()) <= _LOGO_H / 2 + 2)
 
     def _poll_hover(self) -> None:
         if not self._at_rest():
@@ -1063,12 +1264,18 @@ class OverlayWindow(QWidget):
             if IS_WINDOWS:
                 # Only while the mic is out does this small area take clicks.
                 self._set_interactive(near)
+            if near:
+                self._wave_t0 = time.monotonic()
+                self._wave_timer.start()
+            else:
+                self._wave_timer.stop()
             self._animate_mic(1.0 if near else 0.0)
         hot = False
         if self._mic_open and self._mic_t > 0.9:
             c = self._mic_center()
-            local = pos - g.topLeft()
-            hot = math.hypot(local.x() - c.x(), local.y() - c.y()) <= _MIC_D / 2 + 2
+            local = QPointF(pos - g.topLeft())
+            hot = (math.hypot(local.x() - c.x(), local.y() - c.y()) <= _MIC_D / 2 + 2
+                   or self._over_logo(local))
         if hot != self._mic_hot:
             self._mic_hot = hot
             self.setCursor(Qt.CursorShape.PointingHandCursor if hot
@@ -1083,7 +1290,7 @@ class OverlayWindow(QWidget):
         anim.setStartValue(self._mic_t)
         anim.setEndValue(target)
         anim.setDuration(_MIC_OUT_MS if target > self._mic_t else _MIC_IN_MS)
-        anim.setEasingCurve(QEasingCurve.Type.Linear)  # shaping is in mic_drop
+        anim.setEasingCurve(QEasingCurve.Type.Linear)  # shaping is in _mic_eased
         anim.valueChanged.connect(self._on_mic_frame)
         self._mic_anim = anim
         anim.start()
@@ -1095,6 +1302,7 @@ class OverlayWindow(QWidget):
     def _hide_mic_now(self) -> None:
         """A dictation is starting: tuck the mic away without animating."""
         self._hover_timer.stop()
+        self._wave_timer.stop()
         if self._mic_anim is not None:
             self._mic_anim.stop()
             self._mic_anim = None
@@ -1110,7 +1318,8 @@ class OverlayWindow(QWidget):
                 and event.button() == Qt.MouseButton.LeftButton):
             c = self._mic_center()
             pos = event.position()
-            if math.hypot(pos.x() - c.x(), pos.y() - c.y()) <= _MIC_D / 2 + 2:
+            if (math.hypot(pos.x() - c.x(), pos.y() - c.y()) <= _MIC_D / 2 + 2
+                    or self._over_logo(pos)):
                 self._on_mic()
                 return
         super().mousePressEvent(event)
@@ -1129,7 +1338,10 @@ class OverlayWindow(QWidget):
         if self._t == 0.0:
             self._apply_idle_geometry()
             return
-        _, w, h, _ = morph_shape(self._t, self._dot, self._box_w, self._box_h)
+        kind, w, h, _ = morph_shape(self._t, self._dot, self._box_w, self._box_h)
+        if kind == "dots":
+            # The logo is still fading out: keep room for it.
+            w, h = max(w, _LOGO_W + 2), max(h, _LOGO_H)
         win_w = int(math.ceil(w)) + 2 * _MARGIN
         win_h = int(math.ceil(h)) + 2 * _MARGIN
         screen = self.screen() or QApplication.primaryScreen()
@@ -1146,66 +1358,42 @@ class OverlayWindow(QWidget):
         self.update()
 
     def _apply_idle_geometry(self) -> None:
-        """Resting dots: a canvas centred on the dots, wide enough for the
-        hover mic on the right (mirrored left so the dots stay centred)."""
+        """Resting logo: a canvas centred on it, wide enough for the hover
+        mic on the right (mirrored left so the logo stays centred)."""
         half = idle_half_width(self._dot)
-        # Windows polls the cursor within _HOVER_PAD of the dots; on Linux
+        # Windows polls the cursor within _HOVER_PAD of the logo; on Linux
         # the window itself is the hover zone, so it carries that padding.
         pad = 0 if IS_WINDOWS else _HOVER_PAD
         win_w = int(math.ceil(2 * half)) + 2 * _MARGIN + 2 * pad
-        win_h = _MIC_D + 2 * _MARGIN + 2 * pad
+        win_h = int(max(_MIC_D, _LOGO_H)) + 2 * _MARGIN + 2 * pad
         screen = self.screen() or QApplication.primaryScreen()
         rect = screen.availableGeometry()
         cx = rect.left() + rect.width() / 2
-        # Same dot centre line as the morph frames use, so nothing jumps.
-        dot_cy = rect.bottom() + 1 - _TASKBAR_GAP - self._dot / 2
+        # Logo bottom on the same line as the box bottom, so nothing jumps.
+        logo_cy = rect.bottom() + 1 - _TASKBAR_GAP - _LOGO_H / 2
         x = int(round(cx - win_w / 2))
-        y = int(round(dot_cy - win_h / 2))
+        y = int(round(logo_cy - win_h / 2))
         self.setGeometry(QRect(x, max(rect.top(), y), win_w, win_h))
         self.update()
 
     def _paint_idle(self, p: QPainter) -> None:
-        """Three dots; the right one can grow a droplet that becomes the mic."""
-        cx, cy = self.width() / 2, self.height() / 2
-        offset = self._dot * (1 + _DOT_GAP_RATIO)
-        r = (self._dot - _DOT_BORDER) / 2
-        p.setPen(QPen(_DOT_RING, _DOT_BORDER))
-        p.setBrush(QBrush(_DOT_FILL))
-        for dx in (-offset, 0.0):
-            p.drawEllipse(QPointF(cx + dx, cy), r, r)
-
-        right = QPointF(cx + offset, cy)
+        """The bare logo; on hover it turns silver, waves, and the mic slides out."""
+        c = self._logo_center()
+        hover = self._mic_open or self._mic_t > 0.0
+        t = LOGO_T + (time.monotonic() - self._wave_t0 if self._wave_timer.isActive() else 0.0)
+        paint_logo(p, c.x(), c.y(), t, silver=hover)
         if self._mic_t <= 0.0:
-            p.drawEllipse(right, r, r)
             return
-        dx, mr, neck = mic_drop(self._mic_t, self._dot)
-        drop = QPointF(right.x() + dx, cy)
-        shape = QPainterPath()
-        shape.addEllipse(right, r, r)
-        if neck > 0.0:
-            # Liquid bridge: pinched in the middle, thinning until it snaps.
-            mid = (right.x() + drop.x()) / 2
-            bridge = QPainterPath()
-            bridge.moveTo(right.x(), cy - r)
-            bridge.cubicTo(mid, cy - neck, mid, cy - neck, drop.x(), cy - mr)
-            bridge.lineTo(drop.x(), cy + mr)
-            bridge.cubicTo(mid, cy + neck, mid, cy + neck, right.x(), cy + r)
-            bridge.closeSubpath()
-            shape = shape.united(bridge)
-        mic_shape = QPainterPath()
-        mic_shape.addEllipse(drop, mr, mr)
-        if neck > 0.0:
-            p.drawPath(shape.united(mic_shape))
-        else:
-            p.drawPath(shape)
-            p.setBrush(QBrush(_MIC_FILL_HOT if self._mic_hot else _DOT_FILL))
-            p.drawPath(mic_shape)
-        # The mic glyph fades in as the drop reaches full size.
-        alpha = max(0.0, min(1.0, (self._mic_t - 0.6) / 0.3))
-        if alpha > 0.0:
-            color = QColor(_MIC_ICON_HOT if self._mic_hot else _MIC_ICON)
-            color.setAlphaF(alpha)
-            draw_mic_icon(p, drop, mr, color)
+        e = self._mic_eased()
+        m = self._mic_center()
+        r = (_MIC_D / 2 - 0.5) * (0.3 + 0.7 * max(0.0, e))
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, self._mic_t / 0.6)))
+        p.setPen(QPen(_MIC_RING_HOT if self._mic_hot else _MIC_RING, 1.0))
+        p.setBrush(QBrush(_MIC_FILL_HOT if self._mic_hot else _MIC_FILL))
+        p.drawEllipse(m, r, r)
+        draw_mic_icon(p, m, r * 0.95, QColor(_MIC_ICON_HOT if self._mic_hot else _MIC_ICON))
+        p.restore()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -1218,29 +1406,18 @@ class OverlayWindow(QWidget):
         cx = self.width() / 2
         bottom = self.height() - _MARGIN
         if kind == "dots":
-            p.setPen(QPen(_DOT_RING, _DOT_BORDER))
-            p.setBrush(QBrush(_DOT_FILL))
-            r = (self._dot - _DOT_BORDER) / 2
-            cy = bottom - self._dot / 2
-            # Outer dots first so the middle one sits on top as they merge.
-            for dx in (-payload, payload, 0.0):
-                p.drawEllipse(QPointF(cx + dx, cy), r, r)
+            # The logo shrinks and fades as the box is about to grow.
+            a = self._t / _MERGE_PHASE
+            paint_logo(p, cx, bottom - _LOGO_H / 2, LOGO_T, alpha=1 - a,
+                       scale=1 - 0.6 * a)
             return
-        # Box: fill and ring fade from the dot look to the box look.
+        # Box: fill and edge fade in as it grows.
         b = max(0.0, min(1.0, (self._t - _MERGE_PHASE) / (1 - _MERGE_PHASE)))
-        fill = QColor(
-            int(_lerp(_DOT_FILL.red(), _BOX_FILL.red(), b)),
-            int(_lerp(_DOT_FILL.green(), _BOX_FILL.green(), b)),
-            int(_lerp(_DOT_FILL.blue(), _BOX_FILL.blue(), b)),
-            int(_lerp(255, _BOX_FILL.alpha(), b)),
-        )
-        ring = QColor(
-            int(_lerp(_DOT_RING.red(), _BOX_BORDER.red(), b)),
-            int(_lerp(_DOT_RING.green(), _BOX_BORDER.green(), b)),
-            int(_lerp(_DOT_RING.blue(), _BOX_BORDER.blue(), b)),
-            int(_lerp(255, _BOX_BORDER.alpha(), b)),
-        )
-        p.setPen(QPen(ring, _lerp(_DOT_BORDER, 1.0, b)))
+        fill = QColor(_BOX_FILL)
+        fill.setAlpha(int(_lerp(120, 250, b)))
+        ring = QColor(_BOX_BORDER)
+        ring.setAlpha(int(_lerp(80, 255, b)))
+        p.setPen(QPen(ring, 1.0))
         p.setBrush(QBrush(fill))
         rect = QRectF(cx - w / 2 + 0.5, bottom - h + 0.5, w - 1, h - 1)
         p.drawRoundedRect(rect, payload, payload)
@@ -1250,7 +1427,8 @@ class OverlayWindow(QWidget):
         if self._mode_state == "done":
             self._content.set_status(message, _NOTICE_COLOR)
             self._sticky = True
-            self._dismiss_timer.stop()
+            self._stop_dismiss()
+            self._update_ring()
             self._resize_to_done()
         else:
             self._pending_notice = message
@@ -1271,7 +1449,6 @@ class OverlayWindow(QWidget):
         self._polishing = False
         c = self._content
         c._polish_btn.setEnabled(True)
-        c.set_wide(self._expanded)
         if result:
             c.set_text(result)
             if not self._notice_showing():
@@ -1288,7 +1465,6 @@ class OverlayWindow(QWidget):
         self._polishing = False
         c = self._content
         c._send_btn.setEnabled(True)
-        c.set_wide(self._expanded)
         if text:
             c.set_text(text)
             if not self._notice_showing():
@@ -1317,15 +1493,15 @@ class OverlayWindow(QWidget):
     # ── Button handlers ─────────────────────────────────────────────────
     def _busy_button(self, btn: QPushButton, label: str) -> None:
         btn.setEnabled(False)
-        btn.setText(f" {label}" if self._expanded else "")
-        self._content.set_status(f"{label}", "#8a8f98")  # visible even when compact
+        self._content.set_status(label, "#8a8a8a")
 
     def _on_polish(self) -> None:
         if self._polishing or self._polish_callback is None:
             return
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         self._polishing = True
         self._sticky = True
+        self._update_ring()
         self._busy_button(self._content._polish_btn, "Polishing…")
         self._resize_to_done()
         session_id = self._session_id
@@ -1345,9 +1521,10 @@ class OverlayWindow(QWidget):
     def _on_send(self) -> None:
         if self._polishing or self._send_callback is None:
             return
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         self._polishing = True
         self._sticky = True
+        self._update_ring()
         self._busy_button(self._content._send_btn, "Sending…")
         self._resize_to_done()
         session_id = self._session_id
@@ -1367,7 +1544,6 @@ class OverlayWindow(QWidget):
     def _on_clipboard(self) -> None:
         if self._polishing or self._clipboard_callback is None:
             return
-        self._dismiss_timer.stop()
         self._polishing = True
         session_id = self._session_id
         threading.Thread(
@@ -1393,9 +1569,9 @@ class OverlayWindow(QWidget):
     def _on_stop(self) -> None:
         if self._stop_callback is None:
             return
-        self._dismiss_timer.stop()
+        self._stop_dismiss()
         # Re-enabled by the next state change (busy / done / idle).
-        self._content._x_btn.setEnabled(False)
+        self._content._stop_btn.setEnabled(False)
         threading.Thread(
             target=self._stop_callback, daemon=True, name="overlay-stop"
         ).start()

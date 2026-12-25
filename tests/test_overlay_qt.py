@@ -83,12 +83,14 @@ def test_sizes_follow_the_centimetre_spec():
     assert win._rec_h == round(_REC_H_CM * ppc)  # recording box is tall
 
 
-def test_idle_dots_are_small():
+def test_idle_logo_is_small():
     win = OverlayWindow()
     win.start()
     assert win._dot == _DOT_PX <= 10
+    # The bare 29-bar logo is about 64 x 15 px; the canvas adds the mic.
+    assert 60 <= ov._LOGO_W <= 70
     pad = 0 if IS_WINDOWS else 2 * ov._HOVER_PAD
-    assert win.width() < 120 + pad and win.height() < 32 + pad
+    assert win.width() < 150 + pad and win.height() < 32 + pad
 
 
 def test_level_bars_decay_toward_silence():
@@ -128,17 +130,20 @@ def test_one_box_through_record_busy_done_and_back():
     _settle(win)
     assert c._body.isVisibleTo(c) and c._text.text() == "Hello world."
     assert (win._box_w, win._box_h) == (win._text_w, win._text_h)
-    assert c._strip.height() == win._strip_h  # normal strip: the box is tall enough
+    assert not c._strip.isVisibleTo(c)  # the text fills the box
+    assert c._x_btn.isVisibleTo(c)  # ring X, top right
     assert c._scroll.height() >= c._text.fontMetrics().lineSpacing()  # a line fits
     assert c._polish_btn.isVisibleTo(c) and c._expand_btn.isVisibleTo(c)
     assert not c._spinner.spinning
     assert win._dismiss_timer.isActive()
     assert win._dismiss_timer.interval() == _AUTO_DISMISS_MS == 10000
+    assert win._ring_timer.isActive()  # the ring around the X fills
 
     win._collapse_to_bar()
     _settle(win)
     assert win._t == 0.0 and not c.isVisible()
-    assert win.width() < 120 + (0 if IS_WINDOWS else 2 * ov._HOVER_PAD)  # back to the three small dots
+    assert not win._ring_timer.isActive()
+    assert win.width() < 150 + (0 if IS_WINDOWS else 2 * ov._HOVER_PAD)  # back to the small logo
 
 
 def test_long_text_scrolls_inside_the_box():
@@ -152,7 +157,7 @@ def test_long_text_scrolls_inside_the_box():
     assert c._scroll.verticalScrollBar().maximum() > 0
 
 
-def test_expand_grows_both_ways_and_is_remembered(_no_saved_prefs):
+def test_expand_grows_both_ways_for_that_box_only(_no_saved_prefs):
     win = OverlayWindow()
     win.start()
     win._apply_state("done", "Some dictated text that is long enough to wrap a bit.")
@@ -162,24 +167,69 @@ def test_expand_grows_both_ways_and_is_remembered(_no_saved_prefs):
     # Expands both ways: wider and taller.
     assert (win._box_w, win._box_h) == (win._wide_w, win._wide_h)
     assert win._wide_w > win._text_w and win._wide_h > win._text_h
-    assert _no_saved_prefs == [True]
-    assert win._content._polish_btn.text().strip() == "Polish"  # labels when wide
-    win._on_expand()
+    assert _no_saved_prefs == []                 # nothing remembered
+    assert win._content._polish_btn.text() == ""  # icon-only buttons
+    # The next dictation's box opens collapsed again.
+    win._apply_state("recording", "")
+    _settle(win)
+    win._apply_state("done", "Next one.")
     _settle(win)
     assert (win._box_w, win._box_h) == (win._text_w, win._text_h)
-    assert _no_saved_prefs == [True, False]
-    assert win._content._polish_btn.text() == ""  # icon only when compact
 
 
-def test_hover_keeps_box_and_leave_restarts_countdown():
+def test_countdown_runs_through_hover():
+    """The ring fills and the box closes whether or not the mouse is on it,
+    even if the system sent a stray 'mouse entered' while the box morphed."""
     win = OverlayWindow()
     win.start()
+    win.enterEvent(None)                      # stray enter before the text
     win._apply_state("done", "Hello world.")
     _settle(win)
+    assert win._dismiss_timer.isActive() and win._ring_timer.isActive()
+    win._dismiss_timer.start(4000)  # as if 6 s have passed
+    win._update_ring()
     win.enterEvent(None)
-    assert not win._dismiss_timer.isActive()
-    win.leaveEvent(None)
     assert win._dismiss_timer.isActive()
+    assert abs(win._content._x_btn.progress - 0.6) < 0.05
+    win.leaveEvent(None)
+    assert win._dismiss_timer.remainingTime() <= 4000  # not reset by leaving
+    win._on_auto_dismiss()                     # closes even while hovered
+    _settle(win)
+    assert win._t == 0.0
+
+
+def test_stop_x_only_in_hands_free_mode():
+    win = OverlayWindow()
+    win.start()
+    win.set_recording_mode("hold")
+    win._apply_state("recording", "")
+    _settle(win)
+    c = win._content
+    win.enterEvent(None)
+    assert not c._stop_btn.isVisibleTo(c)       # Ctrl+Win: no X, even on hover
+    win._apply_state("idle", "")
+    _settle(win)
+    win.set_recording_mode("tap")
+    win._apply_state("recording", "")
+    _settle(win)
+    assert c._stop_btn.isVisibleTo(c)           # hands-free: X always there
+    win.leaveEvent(None)
+    assert c._stop_btn.isVisibleTo(c)
+
+
+def test_recording_bars_follow_the_voice():
+    win = OverlayWindow()
+    win.start()
+    win._apply_state("recording", "")
+    _settle(win)
+    bars = win._content._waveform
+    assert bars.animating
+    quiet = bars.level_fraction()
+    for _ in range(3):
+        win._on_level(-12.0)
+    assert bars.level_fraction() > quiet
+    win._apply_state("transcribing", "")
+    assert not bars.animating  # no repaint timer outside recording
 
 
 def test_polish_makes_box_sticky():
@@ -238,6 +288,17 @@ def test_updating_state_shows_spinner_label():
     assert c._busy_lbl.text() == "Updating…" and c._spinner.isVisibleTo(c)
 
 
+def test_polish_hidden_when_groq_is_off():
+    win = OverlayWindow()
+    win.set_polish_available(False)
+    win.start()
+    win._apply_state("done", "Hello world.")
+    _settle(win)
+    c = win._content
+    assert not c._polish_btn.isVisibleTo(c)
+    assert c._clip_btn.isVisibleTo(c) and c._expand_btn.isVisibleTo(c)
+
+
 # ── hover mic ────────────────────────────────────────────────────────────────
 def test_mic_drop_pulls_out_then_neck_snaps():
     from src.ui.overlay_qt import _MIC_D, _NECK_SNAP, mic_drop
@@ -268,10 +329,12 @@ def test_hover_brings_mic_out_and_click_starts_live_typing(monkeypatch):
     assert win._mic_open
     win._mic_anim.setCurrentTime(win._mic_anim.duration())
     assert win._mic_t == 1.0
+    assert win._wave_timer.isActive()  # the logo waves while hovered
     win._on_mic()
     _app.processEvents()
     assert clicked == [True]
     assert win._mic_t == 0.0 and not win._mic_open
+    assert not win._wave_timer.isActive()
 
 
 def test_cursor_leaving_tucks_mic_back(monkeypatch):
@@ -284,6 +347,7 @@ def test_cursor_leaving_tucks_mic_back(monkeypatch):
     _point_at(win, monkeypatch, QPoint(-5000, -5000), False)
     win._poll_hover()
     assert not win._mic_open
+    assert not win._wave_timer.isActive()  # idle and not hovered: no timer
     win._mic_anim.setCurrentTime(win._mic_anim.duration())
     assert win._mic_t == 0.0
 
