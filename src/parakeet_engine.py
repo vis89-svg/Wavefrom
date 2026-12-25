@@ -419,19 +419,28 @@ class ParakeetEngine:
                 self._chunk_cache.popitem(last=False)
         return text, False
 
-    def prefetch(self, audio_bytes: bytes) -> int:
+    def prefetch(self, audio_bytes: bytes, include_last: bool = False) -> int:
         """Decode the finished parts of a recording that is still going, so
-        the final pass at release only has the last few seconds left. Every
-        chunk but the last (which may still grow) is decoded and cached.
-        Returns how many chunks were newly decoded."""
+        the final pass at release has (almost) nothing left. Every chunk but
+        the last (which may still grow) is decoded and cached; with
+        `include_last` (the speaker has paused) the last one is decoded too.
+        If they then keep talking, that last chunk simply grows and is
+        decoded again later, so the final text is exactly the same either
+        way. Returns how many chunks were newly decoded."""
         if not self._ready.is_set() or not self._use_vad:
             return 0
         samples = _pcm_float(audio_bytes)
-        if len(samples) <= CHUNK_SECS * SAMPLE_RATE * 1.2:
+        if len(samples) < SAMPLE_RATE // 10:
             return 0
+        if len(samples) <= CHUNK_SECS * SAMPLE_RATE * 1.2:
+            # Short so far: the final pass decodes the clip whole.
+            if not include_last:
+                return 0
+            _text, hit = self._decode_cached(samples)
+            return int(not hit)
         chunks = self._chunks(self._speech_spans(samples), len(samples))
         new = 0
-        for a, b in chunks[:-1]:
+        for a, b in (chunks if include_last else chunks[:-1]):
             _text, hit = self._decode_cached(samples[a:b])
             new += not hit
         return new
@@ -517,7 +526,9 @@ class ParakeetEngine:
                 log.info("Parakeet: reused %d of %d chunks decoded while "
                          "you were talking", reused, len(chunks))
         else:
-            text = self._decode(samples)
+            text, hit = self._decode_cached(samples)
+            if hit:
+                log.info("Parakeet: reused the check made while you paused")
         log.debug("Parakeet decoded %.1fs audio in %.2fs",
                   len(samples) / SAMPLE_RATE, time.monotonic() - t0)
         return text

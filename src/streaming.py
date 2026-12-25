@@ -43,8 +43,12 @@ MAX_PROMPT_CHARS = 400
 # Linux types ~60 characters a second through uinput; longer final text is
 # pasted in one go instead (Windows' SendInput is fast enough to type).
 PASTE_MIN_CHARS = 60
-# How often the finished part of a recording is checked in the background.
+# Background checking while recording: finished parts at least this often,
+# and everything (including the part just spoken) whenever the speaker
+# pauses for PAUSE_SECS, so releasing the hotkey leaves almost nothing to do.
 PREFETCH_EVERY_SECS = 4.0
+PREFETCH_POLL_SECS = 0.3
+PAUSE_SECS = 0.4
 DROP_RATIO = 0.6  # full pass below this share of slice words = likely dropped audio
 MIN_WORDS_FOR_DROP_CHECK = 20
 _NOTICE_NO_FOCUS = ("Couldn't type it \u2014 Windows kept focus elsewhere. "
@@ -290,19 +294,42 @@ class DictationEngine:
         if prefetch is None or not self._post_process():
             return None
         stop = threading.Event()
+        # Pause checks only in hold mode: in live typing the extra decodes
+        # would compete with the live pieces and make them lag.
+        at_pauses = self._mode == "hold"
+
+        def last_voiced(snap: list) -> int:
+            for i in range(len(snap) - 1, -1, -1):
+                if not _is_silent(snap[i], rate):
+                    return i
+            return -1
 
         def run() -> None:
-            while not stop.wait(PREFETCH_EVERY_SECS):
+            checked_voiced = -1        # last voiced frame covered by a pause check
+            last_run = time.monotonic()
+            while not stop.wait(PREFETCH_POLL_SECS):
                 try:
                     snap = list(frames)
                     if not snap:
                         continue
+                    lv = last_voiced(snap)
+                    frame_secs = len(snap[-1]) / rate
+                    paused = lv >= 0 and (len(snap) - 1 - lv) * frame_secs >= PAUSE_SECS
+                    if at_pauses and paused and lv != checked_voiced:
+                        include_last = True
+                        checked_voiced = lv
+                    elif time.monotonic() - last_run >= PREFETCH_EVERY_SECS:
+                        include_last = False
+                    else:
+                        continue
+                    last_run = time.monotonic()
                     pcm = trim_silence(np.concatenate(snap), rate)
                     t0 = time.monotonic()
-                    n = prefetch(_to_wav(pcm, rate))
+                    n = prefetch(_to_wav(pcm, rate), include_last=include_last)
                     if n:
-                        log.info("Checked %d finished part(s) while recording "
-                                 "(%.1fs)", n, time.monotonic() - t0)
+                        log.info("Checked %d part(s) while recording%s (%.1fs)", n,
+                                 " at a pause" if include_last else "",
+                                 time.monotonic() - t0)
                 except Exception as e:
                     log.debug("Background check failed: %s", e)
 

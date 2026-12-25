@@ -152,3 +152,17 @@ def test_groq_on_keeps_cloud_engine_and_cleanup():
     s = Settings(groq_enabled=True, local_engine=False)
     transcriber, cleaner, _ = main._build_pipeline(s, "gsk_test", inject=False)
     assert isinstance(transcriber, TranscriptionClient) and cleaner is not None
+
+
+def test_prefetch_at_pause_caches_the_whole_short_clip(monkeypatch, tmp_path):
+    monkeypatch.setattr(pe.ParakeetEngine, "_load", lambda self: None)
+    eng = pe.ParakeetEngine("parakeet-en", fallback=None)
+    eng._ready.set()
+    calls = []
+    eng._decode = lambda samples: calls.append(len(samples)) or "hello there"
+    eng._speech_spans = lambda samples: [(0, len(samples))]
+    audio = _wav((np.sin(np.arange(16000 * 3) / 5) * 0.3))
+    assert eng.prefetch(audio) == 0                      # not paused: nothing
+    assert eng.prefetch(audio, include_last=True) == 1   # paused: decoded
+    assert eng.transcribe_bytes(audio) == "hello there"  # release: reused
+    assert len(calls) == 1
