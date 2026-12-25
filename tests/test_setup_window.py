@@ -120,3 +120,24 @@ def test_needs_setup(tmp_path, monkeypatch):
     S.mark_setup_done()
     assert not S.needs_setup()
     assert S.needs_setup(use_cloud=True, api_key="")
+
+
+def test_needs_setup_ignores_empty_history(tmp_path, monkeypatch):
+    """A fresh install already has an empty history.db (the app creates it
+    at start) and must still show setup; an older install with saved
+    dictations but no marker must not."""
+    import sqlite3
+    import src.config as C
+    from src.ui import setup_window as S
+    monkeypatch.setattr(C, "BASE_DIR", tmp_path)
+    db = tmp_path / "history.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE dictations (id INTEGER PRIMARY KEY, ts TEXT, text TEXT)")
+    conn.commit()
+    assert S.needs_setup()
+    conn.execute("INSERT INTO dictations (ts, text) VALUES ('t', 'hello')")
+    conn.commit()
+    conn.close()
+    assert not S.needs_setup()
+    db.write_bytes(b"not a database")
+    assert S.needs_setup()

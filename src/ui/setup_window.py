@@ -147,11 +147,29 @@ def needs_setup(use_cloud: bool = False, api_key: str = "") -> bool:
         return True
     try:
         from src.config import BASE_DIR
-        if (BASE_DIR / _MARKER).exists() or (BASE_DIR / "history.db").exists():
+        if (BASE_DIR / _MARKER).exists() or _has_dictations(BASE_DIR / "history.db"):
             return False
     except Exception:
         return False
     return True
+
+
+def _has_dictations(db: Path) -> bool:
+    """Does an older install's history hold at least one dictation?
+
+    The app creates an empty history.db on every start, before this check
+    runs, so the file existing says nothing about a fresh install."""
+    if not db.exists():
+        return False
+    import sqlite3
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT 1 FROM dictations LIMIT 1").fetchone() is not None
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
 
 
 def mark_setup_done() -> None:
