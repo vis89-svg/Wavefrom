@@ -101,14 +101,20 @@ python -m venv .venv
 
 Copy `.env.example` to `.env` and add your `GROQ_API_KEY` (or paste it into Settings once running — either goes to the OS credential store when available).
 
-To build the standalone `dictation.exe` and installer yourself:
+To build the Windows installer yourself:
 
 ```powershell
-.\build.ps1                              # produces dist\dictation.exe
-iscc voiceflow_install.iss               # produces Output\Waveform_Installer.exe (needs Inno Setup)
+.\build.ps1                              # produces dist\Waveform.exe
 ```
 
-Releases are also built automatically by [GitHub Actions](.github/workflows/release.yml) — push a `v*` tag, or run the workflow manually from the Actions tab.
+That one file is both the app and its installer (no Inno Setup): run from
+anywhere else, it installs itself to `%LOCALAPPDATA%\Programs\Waveform`,
+adds Start menu / desktop shortcuts and a Settings > Apps entry, then opens
+the silver first-run walkthrough. Releases ship it as `Waveform_Installer.exe`.
+
+Both installers are built by [GitHub Actions](.github/workflows/release.yml):
+every push to `developer` builds them (download from the run's page); a `v*`
+tag also publishes a release.
 
 ## Optional: fully offline mode
 

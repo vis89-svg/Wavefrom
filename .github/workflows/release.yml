@@ -4,6 +4,10 @@ name: Release
   push:
     tags:
       - "v*"
+    # Pushes to developer build both installers (downloadable from the run's
+    # page) without publishing a release.
+    branches:
+      - developer
   workflow_dispatch:
     inputs:
       tag:
@@ -34,27 +38,21 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
-      - name: Build dictation.exe
+      - name: Test the Windows self-installer
+        run: |
+          pip install pytest
+          python -m pytest -q tests/test_win_install.py
+
+      - name: Build Waveform.exe
         run: pyinstaller --noconfirm --clean dictation.spec
 
-      - name: Locate built exe and stage it at dist\dictation.exe
+      - name: Stage it as the download (Waveform_Installer.exe)
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist\dictation.exe")) {
-            $found = Get-ChildItem -Path . -Filter "dictation.exe" -Recurse -ErrorAction SilentlyContinue |
-              Where-Object { $_.FullName -match "\\dist\\" } | Select-Object -First 1
-            if (-not $found) { throw "dictation.exe not found after build" }
-            New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-            Copy-Item $found.FullName "dist\dictation.exe" -Force
-          }
-
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
-
-      - name: Compile installer
-        shell: pwsh
-        run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "voiceflow_install.iss"
+          if (-not (Test-Path "dist\Waveform.exe")) { throw "dist\Waveform.exe not found after build" }
+          New-Item -ItemType Directory -Force -Path "Output" | Out-Null
+          Copy-Item "dist\Waveform.exe" "Output\Waveform_Installer.exe" -Force
+          Get-Item "Output\Waveform_Installer.exe" | Format-List Name, Length
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
@@ -105,6 +103,7 @@ jobs:
 
   publish:
     needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Download release assets

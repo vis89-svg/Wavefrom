@@ -146,6 +146,7 @@ def _cmd_dictate(args: argparse.Namespace) -> int:
         settings.toasts = False
 
     if not acquire_mutex(APP_ID):
+        _close_splash()
         toast_win(APP_NAME, "Already running (check the tray icon).")
         log.warning("Another instance is already running; exiting.")
         return 0
@@ -156,6 +157,8 @@ def _cmd_dictate(args: argparse.Namespace) -> int:
 
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(sys.argv)
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(0, _close_splash)  # first window is up: drop the splash
     from src.ui.theme import app_icon, load_fonts
     app.setWindowIcon(app_icon())  # clay tile on every window and dialog
     family = load_fonts()  # bundled Inter; falls back to the system font
@@ -776,9 +779,24 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
     return 0
 
 
+def _close_splash() -> None:
+    """Hide the Windows build's silver splash (no-op elsewhere)."""
+    if IS_WINDOWS:
+        from src.win_install import close_splash
+        close_splash()
+
+
 def main() -> int:
     init_sentry()
     install_crash_hook()
+    if IS_WINDOWS and getattr(sys, "frozen", False):
+        # The downloaded Waveform_Installer.exe is the app itself: it
+        # installs itself, then hands over to the installed copy.
+        from src import win_install
+        if "--uninstall" in sys.argv:
+            return win_install.run_uninstall(quiet="--quiet" in sys.argv)
+        if win_install.run_setup_if_needed():
+            return 0
     parser = argparse.ArgumentParser(prog="dictation",
                                      description=f"{APP_NAME} v{VERSION}")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")
