@@ -166,11 +166,11 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 <div class="rv-pop" style="background:var(--g);color:#000;border-radius:36px;padding:72px 56px;display:flex;flex-wrap:wrap;gap:40px;align-items:flex-end;justify-content:space-between">
 <div style="flex:1 1 420px">
 <h2 style="margin:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:clamp(48px,7vw,104px);line-height:.95;letter-spacing:-.04em">Stop typing.<br>Start talking.</h2>
-<p style="margin:24px 0 0;font-size:18px;color:#2b2406">Version 1.4.1 · free</p>
+<p style="margin:24px 0 0;font-size:18px;color:#2b2406">Version <span id="dlVer">1.2.1</span> · free</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:12px;flex:0 1 320px">
-<a href="#download" class="rv rv-d1" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Ubuntu / Debian <span style="color:#8a8a8a;font-weight:400">.deb</span></a>
-<a href="#download" class="rv rv-d2" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Windows 10 / 11 <span style="color:#8a8a8a;font-weight:400">.exe</span></a>
+<a id="dlDeb" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_1.2.1_amd64.deb" download class="rv rv-d1" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Ubuntu / Debian <span style="color:#8a8a8a;font-weight:400">.deb</span></a>
+<a id="dlExe" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_Installer.exe" download class="rv rv-d2" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Windows 10 / 11 <span style="color:#8a8a8a;font-weight:400">.exe</span></a>
 </div>
 </div>
 </section>
@@ -373,6 +373,21 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
       });
     }, { threshold: [0, 0.18] });
     document.querySelectorAll('[data-rv]').forEach(function (el) { io.observe(el); });
+  }
+  // Point the download buttons at the newest GitHub release. The links in
+  // the page are a working fallback if this request fails.
+  if (window.fetch) {
+    fetch('https://api.github.com/repos/vis89-svg/Wavefrom/releases/latest')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rel) {
+        if (!rel || !rel.assets) return;
+        var deb = rel.assets.filter(function (a) { return /\.deb$/i.test(a.name); })[0];
+        var exe = rel.assets.filter(function (a) { return /\.exe$/i.test(a.name); })[0];
+        if (deb) $('dlDeb').href = deb.browser_download_url;
+        if (exe) $('dlExe').href = exe.browser_download_url;
+        if (deb || exe) $('dlVer').textContent = String(rel.tag_name || '').replace(/^v/, '') || $('dlVer').textContent;
+      })
+      .catch(function () {});
   }
 })();
 </script>
