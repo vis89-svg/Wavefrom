@@ -47,8 +47,8 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 #modeKnob{position:absolute;top:4px;bottom:4px;left:4px;border-radius:8px;background:var(--g);transition:transform .45s cubic-bezier(.6,0,.2,1),width .45s cubic-bezier(.6,0,.2,1)}
 .hstep{opacity:.38;transition:opacity .35s ease}.hstep.on{opacity:1}.hstep.done{opacity:.7}
 .hbar{display:block;height:2px;background:#2a2a2a;border-radius:2px;overflow:hidden;margin-bottom:22px}.hbar i{display:block;height:100%;width:0;background:var(--g)}
-.hnum{margin:0;font-family:'Space Grotesk',sans-serif;font-size:44px;line-height:1;color:var(--g)}
-.ht{margin:14px 0 8px;font-size:24px}
+.hnum{display:inline-block;margin:0;font-family:'Space Grotesk',sans-serif;font-size:44px;line-height:1;background:linear-gradient(180deg,#ffffff,#8f8f8f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.ht{margin:14px 0 8px;font-size:24px;color:#5e5e5e}
 @media (max-width:640px){#hsteps{grid-template-columns:1fr !important;gap:22px !important}}
 @media (max-width:900px){.hnum{font-size:34px}.ht{font-size:20px}.hd{font-size:14px}}.hd{margin:0;color:#8a8a8a;font-size:16px;line-height:1.6}
 @media (prefers-reduced-motion: reduce){.wf-caret,.lp,.lp::after,.rv-num{animation:none !important}}
@@ -63,15 +63,15 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 </header>
 
 <section id="top" style="position:relative;max-width:1200px;margin:0 auto;padding:96px 24px 120px">
-<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:1500px;height:1500px;margin:-750px 0 0 -750px;border:1px solid #1a1608;border-radius:50%"></div>
-<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:1000px;height:1000px;margin:-500px 0 0 -500px;border:1px solid #221c0a;border-radius:50%"></div>
-<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:540px;height:540px;margin:-270px 0 0 -270px;border:1px solid #2c240c;border-radius:50%"></div>
+<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:1500px;height:1500px;margin:-750px 0 0 -750px;border:1px solid #161616;border-radius:50%"></div>
+<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:1000px;height:1000px;margin:-500px 0 0 -500px;border:1px solid #1f1f1f;border-radius:50%"></div>
+<div aria-hidden="true" style="position:absolute;left:50%;top:44%;width:540px;height:540px;margin:-270px 0 0 -270px;border:1px solid #2a2a2a;border-radius:50%"></div>
 <div style="position:relative">
 <h1 aria-label="Say it. It's typed." style="margin:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:clamp(64px,11vw,156px);line-height:.95;letter-spacing:-.04em">
 <span id="heroWave" aria-hidden="true" style="display:flex;align-items:center;gap:clamp(4px,.7vw,10px);height:clamp(90px,12vw,170px);margin-bottom:22px">
 
 </span>
-<span aria-hidden="true" style="display:block;color:var(--g);white-space:nowrap"><span id="heroTyped">It’s typed.</span><span class="wf-caret">_</span></span>
+<span aria-hidden="true" style="display:block;color:var(--g);white-space:nowrap"><span id="heroTyped"><span id="heroA" style="background:linear-gradient(180deg,#ffffff,#8f8f8f);-webkit-background-clip:text;background-clip:text;color:transparent">It’s </span><span id="heroB" style="color:#5e5e5e">typed.</span></span><span class="wf-caret">_</span></span>
 </h1>
 <p style="margin:48px 0 0;max-width:980px;font-family:'Space Grotesk',sans-serif;font-size:clamp(34px,4.4vw,58px);line-height:1.15;letter-spacing:-.02em">Your voice never leaves your computer.<span style="color:#5e5e5e"> No daily limit, and it works offline.</span></p>
 <p style="margin:40px 0 0;font-family:'Space Grotesk',sans-serif;font-size:26px;font-weight:700;letter-spacing:.02em;color:#f2f2f2">Fast <span style="color:var(--g)">·</span> Free <span style="color:var(--g)">·</span> Private</p>
@@ -240,6 +240,12 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
   var textA = 'Hey team, quick update: the new build is out. Dictation is faster after you let go.';
   var textB = 'Hands-free works too. Just talk, and your words appear while you speak.';
   var hero = 'It\u2019s typed.';
+  // "It's " in silver, "typed." in grey (like the line below it).
+  var HERO_SPLIT = 5;
+  function heroText(n) {
+    $('heroA').textContent = hero.slice(0, Math.min(n, HERO_SPLIT));
+    $('heroB').textContent = n > HERO_SPLIT ? hero.slice(HERO_SPLIT, n) : '';
+  }
   var phases = [
     ['idle', 1300], ['ctrl', 700], ['win', 600], ['recA', 4500], ['trans', 1100], ['clean', 900],
     ['typeA', textA.length * 22], ['restA', 1800], ['swap', 1000],
@@ -462,7 +468,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
     clearInterval(heroTimer);
     if (reduce.matches) {
       // Reduce motion: everything shown finished, nothing moves.
-      $('heroTyped').textContent = hero;
+      heroText(hero.length);
       setBars(heroBars, still);
       demo(phases.slice(0, 7).reduce(function (a, p) { return a + p[1]; }, 0), 1.15);
       return;
@@ -482,7 +488,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
     var h = 0;
     heroTimer = setInterval(function () {
       h = h >= hero.length + 28 ? 0 : h + 1;
-      $('heroTyped').textContent = hero.slice(0, Math.min(h, hero.length));
+      heroText(Math.min(h, hero.length));
     }, 110);
   }
   reduce.addEventListener('change', start);
