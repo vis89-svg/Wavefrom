@@ -40,6 +40,12 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 @keyframes strike{0%,25%{transform:scaleX(0)}40%,85%{transform:scaleX(1)}100%{transform:scaleX(0)}}
 .fixA{animation:fixA 3.2s ease infinite}.fixB{animation:fixB 3.2s ease infinite}.glow{animation:pulse 1.6s ease-out infinite}
 .js-rv .sec.in .rv-num{animation:num .7s cubic-bezier(.2,.7,.2,1) both}.js-rv .sec:not(.in) .lp{animation-play-state:paused}
+.hstep{opacity:.38;transition:opacity .35s ease}.hstep.on{opacity:1}.hstep.done{opacity:.7}
+.hbar{display:block;height:2px;background:#2a2a2a;border-radius:2px;overflow:hidden;margin-bottom:22px}.hbar i{display:block;height:100%;width:0;background:var(--g)}
+.hnum{margin:0;font-family:'Space Grotesk',sans-serif;font-size:44px;line-height:1;color:var(--g)}
+.ht{margin:14px 0 8px;font-size:24px}
+@media (max-width:640px){#hsteps{grid-template-columns:1fr !important;gap:22px !important}}
+@media (max-width:900px){.hnum{font-size:34px}.ht{font-size:20px}.hd{font-size:14px}}.hd{margin:0;color:#8a8a8a;font-size:16px;line-height:1.6}
 @media (prefers-reduced-motion: reduce){.wf-caret,.lp,.lp::after,.rv-num{animation:none !important}}
 </style>
 </head>
@@ -67,7 +73,22 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 <p style="margin:14px 0 0;max-width:620px;font-size:21px;line-height:1.55;color:#cfcfcf">Your words appear wherever your cursor is, in any app. Runs on your own computer: free, unlimited and private.</p>
 </div>
 
-<div style="position:relative;margin-top:88px;background:#0b0b0b;border:1px solid #1c1c1c;border-radius:28px;padding:36px;display:flex;flex-direction:column;gap:22px">
+</section>
+
+<section id="how" data-rv="how" class="sec" style="max-width:1200px;margin:0 auto;padding:40px 24px 80px">
+<h2 class="rv" style="margin:0 0 40px;font-family:'Space Grotesk',sans-serif;font-size:clamp(40px,5vw,64px);letter-spacing:-.03em;line-height:1.05">Three steps.<br><span class="rv rv-d1" style="display:inline-block;color:#5e5e5e">No typing.</span></h2>
+<div id="demoCard" class="rv rv-d1" style="position:relative;background:#0b0b0b;border:1px solid #1c1c1c;border-radius:28px;padding:36px;display:flex;flex-direction:column;gap:22px">
+<div id="hsteps" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;padding-bottom:30px;border-bottom:1px solid #1c1c1c">
+<div class="hstep" data-i="0"><span class="hbar"><i></i></span>
+<p class="hnum">01</p>
+<h3 class="ht">Hold</h3><p class="hd">Press and hold Ctrl + Win in any app. A small bar shows it's listening.</p></div>
+<div class="hstep" data-i="1"><span class="hbar"><i></i></span>
+<p class="hnum">02</p>
+<h3 class="ht">Speak</h3><p class="hd">Talk normally, as long as you like.</p></div>
+<div class="hstep" data-i="2"><span class="hbar"><i></i></span>
+<p class="hnum">03</p>
+<h3 class="ht">Let go</h3><p class="hd">Clean text, with punctuation and capitals, lands at your cursor in seconds.</p></div>
+</div>
 <div style="display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:space-between">
 <div style="position:relative;width:360px;max-width:100%;height:48px">
 <div style="position:absolute;inset:0;display:flex;gap:10px;align-items:center;font-size:15px;color:#8a8a8a;transition:opacity .45s ease,transform .45s ease" id="grpA">
@@ -104,24 +125,6 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 </span>
 <svg width="18" height="22" viewBox="0 0 18 22" style="position:absolute;top:50%;left:50%;transition:transform .9s cubic-bezier(.3,.7,.3,1),opacity .3s ease;opacity:0;transform:translate(140px,30px)" id="pointer" aria-hidden="true"><path d="M2 2l12 11h-6.5l3.6 6.8-2.6 1.3-3.6-6.9L2 18z" fill="#ffffff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"></path></svg>
 </div>
-</div>
-</section>
-
-<section id="how" data-rv="how" class="sec" style="max-width:1200px;margin:0 auto;padding:80px 24px">
-<h2 class="rv" style="margin:0 0 56px;font-family:'Space Grotesk',sans-serif;font-size:clamp(40px,5vw,64px);letter-spacing:-.03em;line-height:1.05">Three steps.<br><span class="rv rv-d1" style="display:inline-block;color:#5e5e5e">No typing.</span></h2>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:20px">
-<div class="rv"><span class="rv-line" style="display:block;height:1px;background:#2a2a2a;margin-bottom:28px"></span>
-<div style="display:flex;align-items:center;justify-content:space-between;gap:16px"><p style="margin:0;font-family:'Space Grotesk',sans-serif;font-size:56px;color:var(--g);overflow:hidden;height:62px"><span class="rv-num" style="display:inline-block">01</span></p>
-<div aria-hidden="true" style="height:44px;display:flex;align-items:center"><span style="display:flex;gap:6px;align-items:center"><kbd class="lp k-ctrl" style="font-family:Inter,sans-serif;font-size:12px;font-weight:600;border:1px solid #2a2a2a;border-radius:7px;padding:5px 9px;background:#141414;color:#8a8a8a">Ctrl</kbd><kbd class="lp k-win" style="font-family:Inter,sans-serif;font-size:12px;font-weight:600;border:1px solid #2a2a2a;border-radius:7px;padding:5px 9px;background:#141414;color:#8a8a8a">Win</kbd></span></div></div>
-<h3 style="margin:18px 0 10px;font-size:24px">Hold</h3><p style="margin:0;color:#8a8a8a;font-size:17px;line-height:1.6">Press and hold Ctrl + Win in any app. A small bar shows it's listening.</p></div>
-<div class="rv rv-d1"><span class="rv-line" style="display:block;height:1px;background:#2a2a2a;margin-bottom:28px"></span>
-<div style="display:flex;align-items:center;justify-content:space-between;gap:16px"><p style="margin:0;font-family:'Space Grotesk',sans-serif;font-size:56px;color:var(--g);overflow:hidden;height:62px"><span class="rv-num" style="display:inline-block">02</span></p>
-<div aria-hidden="true" style="height:44px;display:flex;align-items:center"><span style="display:flex;gap:3px;align-items:center;height:36px"><span class="lp sp" style="display:block;width:3px;height:30%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0s"></span><span class="lp sp" style="display:block;width:3px;height:55%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.15s"></span><span class="lp sp" style="display:block;width:3px;height:80%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.3s"></span><span class="lp sp" style="display:block;width:3px;height:100%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.45s"></span><span class="lp sp" style="display:block;width:3px;height:70%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.6s"></span><span class="lp sp" style="display:block;width:3px;height:90%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.75s"></span><span class="lp sp" style="display:block;width:3px;height:50%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-0.9s"></span><span class="lp sp" style="display:block;width:3px;height:35%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-1.05s"></span><span class="lp sp" style="display:block;width:3px;height:20%;border-radius:3px;background:linear-gradient(180deg,#fff,#8f8f8f);animation-delay:-1.2s"></span></span></div></div>
-<h3 style="margin:18px 0 10px;font-size:24px">Speak</h3><p style="margin:0;color:#8a8a8a;font-size:17px;line-height:1.6">Talk normally, as long as you like. Waveform checks your words at every pause.</p></div>
-<div class="rv rv-d2"><span class="rv-line" style="display:block;height:1px;background:#2a2a2a;margin-bottom:28px"></span>
-<div style="display:flex;align-items:center;justify-content:space-between;gap:16px"><p style="margin:0;font-family:'Space Grotesk',sans-serif;font-size:56px;color:var(--g);overflow:hidden;height:62px"><span class="rv-num" style="display:inline-block">03</span></p>
-<div aria-hidden="true" style="height:44px;display:flex;align-items:center"><span style="display:flex;align-items:center;font-size:15px;color:#cfcfcf"><span class="lp lg" style="display:inline-block;white-space:nowrap">Hello team.</span><span class="wf-caret" style="color:var(--g);font-weight:600">_</span></span></div></div>
-<h3 style="margin:18px 0 10px;font-size:24px">Let go</h3><p style="margin:0;color:#8a8a8a;font-size:17px;line-height:1.6">Clean text, with punctuation and capitals, lands at your cursor in seconds.</p></div>
 </div>
 </section>
 
@@ -240,6 +243,58 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
     swap: '', hover: 'Hover over the logo', alt: 'Tap Alt', click: '+ A, or click the mic',
     recB: 'Talk. Words type live', update: 'Tap again to stop', restB: 'Done', swapBack: ''
   };
+  // Step row above the demo: which step each phase belongs to (-1 = none
+  // yet, 3 = all done), and the words for each mode.
+  var stepOf = {idle: -1, ctrl: 0, win: 0, recA: 1, trans: 2, clean: 2, typeA: 2, restA: 3,
+                swap: -1, hover: 0, alt: 0, click: 0, recB: 1, update: 2, restB: 3, swapBack: -1};
+  var stepWords = {
+    hold: [['Hold', 'Press and hold Ctrl + Win in any app. A small bar shows it\u2019s listening.'],
+           ['Speak', 'Talk normally, as long as you like.'],
+           ['Let go', 'Clean text, with punctuation and capitals, lands at your cursor in seconds.']],
+    free: [['Tap', 'Tap Alt + A, or click the mic beside the Waveform logo.'],
+           ['Speak', 'Your words type themselves while you talk.'],
+           ['Tap again', 'Tap Alt + A again, or click the X, to stop.']]
+  };
+  // Each step's start and length inside the cycle, so its line fills evenly.
+  var stepSpan = {};
+  (function () {
+    var at = 0;
+    phases.forEach(function (p) {
+      var key = (stepOf[p[0]] >= 0 && stepOf[p[0]] < 3)
+        ? (['recB', 'update', 'hover', 'alt', 'click'].indexOf(p[0]) >= 0 ? 'f' : 'h') + stepOf[p[0]] : null;
+      if (key) {
+        if (!stepSpan[key]) stepSpan[key] = [at, 0];
+        stepSpan[key][1] = at + p[1] - stepSpan[key][0];
+      }
+      at += p[1];
+    });
+  })();
+  var hsteps = [].slice.call(document.querySelectorAll('#hsteps .hstep'));
+  var lastWords = '';
+  function steps(k, handsFree, dt) {
+    var mode = handsFree ? 'free' : 'hold';
+    if (lastWords !== mode) {
+      lastWords = mode;
+      hsteps.forEach(function (el, i) {
+        el.querySelector('.ht').textContent = stepWords[mode][i][0];
+        el.querySelector('.hd').textContent = stepWords[mode][i][1];
+      });
+    }
+    var cur = stepOf[k];
+    hsteps.forEach(function (el, i) {
+      var cls = 'hstep' + (i === cur ? ' on' : (cur > i ? ' done' : ''));
+      if (el.className !== cls) el.className = cls;
+      var fill = 0;
+      if (cur > i) fill = 100;
+      else if (cur === i) {
+        var sp = stepSpan[(handsFree ? 'f' : 'h') + i];
+        fill = sp ? Math.min(100, Math.max(0, (dt - sp[0]) / sp[1] * 100)) : 100;
+      }
+      var w = Math.round(fill) + '%', bar = el.querySelector('i');
+      if (bar.style.width !== w) bar.style.width = w;
+    });
+  }
+
   var MIC_BASE = $('mic').style.cssText.replace(/opacity:.*$/, '');
   var MIC_OFF = 'opacity:0;transform:translateX(-22px);background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
   var MIC_ON = 'opacity:1;transform:none;background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
@@ -282,6 +337,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 
     set('mode', 'text', handsFree ? 'Hands-free' : 'Hold to talk');
     set('step', 'text', captions[k]);
+    steps(k, handsFree, dt);
     set('grpA', 'opacity', handsFree ? '0' : '1');
     set('grpA', 'transform', handsFree ? 'translateX(-40px)' : 'none');
     set('grpB', 'opacity', handsFree ? '1' : '0');
@@ -332,6 +388,26 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
   }
 
   var raf = 0, heroTimer = 0;
+  // The demo plays from the start each time it comes into view (scrolling
+  // down or back up) and resets once it is fully off screen, so visitors
+  // always see it in order. Small scrolls while it is on screen don't
+  // restart it.
+  var demoT0 = null;
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (reduce.matches) return;
+        if (e.isIntersecting && e.intersectionRatio >= 0.33) {
+          if (demoT0 === null) demoT0 = performance.now();
+        } else if (!e.isIntersecting && demoT0 !== null) {
+          demoT0 = null;
+          demo(0, 1.15);
+        }
+      });
+    }, { threshold: [0, 0.33] }).observe($('demoCard'));
+  } else {
+    demoT0 = performance.now();
+  }
   function start() {
     cancelAnimationFrame(raf);
     clearInterval(heroTimer);
@@ -343,12 +419,13 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
       return;
     }
     var t0 = performance.now(), prev = 0;
+    demo(0, 1.15);  // waits at the very start until it is scrolled to
     (function step(now) {
       if (now - prev >= 33) {
         prev = now;
         var t = 1.15 + (now - t0) / 1000;
         setBars(heroBars, wave(t));
-        demo((now - t0) % cycle, t);
+        if (demoT0 !== null) demo((now - demoT0) % cycle, t);
       }
       raf = requestAnimationFrame(step);
     })(t0);
