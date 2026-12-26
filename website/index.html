@@ -40,11 +40,14 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 @keyframes strike{0%,25%{transform:scaleX(0)}40%,85%{transform:scaleX(1)}100%{transform:scaleX(0)}}
 .fixA{animation:fixA 3.2s ease infinite}.fixB{animation:fixB 3.2s ease infinite}.glow{animation:pulse 1.6s ease-out infinite}
 .js-rv .sec.in .rv-num{animation:num .7s cubic-bezier(.2,.7,.2,1) both}.js-rv .sec:not(.in) .lp{animation-play-state:paused}
+.slv{background:linear-gradient(180deg,#ffffff,#8f8f8f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.glass{display:flex;justify-content:space-between;align-items:center;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;background:rgba(20,20,20,.5);border:1px solid rgba(255,255,255,.14);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);transition:background .2s ease,border-color .2s ease}
+.glass:hover{background:rgba(40,40,40,.6);border-color:rgba(255,255,255,.28)}.glass .ext{color:#5e5e5e;font-weight:400}
 #modeSw{position:relative;display:inline-flex;align-self:flex-start;padding:4px;border:1px solid #2a2a2a;border-radius:12px;background:#000}
-#modeSw button{position:relative;z-index:1;font:600 15px Inter,sans-serif;color:#8a8a8a;background:none;border:0;border-radius:8px;padding:10px 22px;cursor:pointer;transition:color .3s ease}
-#modeSw button[aria-pressed=true]{color:#000}#modeSw button:hover{color:#f2f2f2}#modeSw button[aria-pressed=true]:hover{color:#000}
-#modeSw button:focus-visible{outline:2px solid var(--g);outline-offset:2px}
-#modeKnob{position:absolute;top:4px;bottom:4px;left:4px;border-radius:8px;background:var(--g);transition:transform .45s cubic-bezier(.6,0,.2,1),width .45s cubic-bezier(.6,0,.2,1)}
+#modeSw button{position:relative;z-index:1;font:600 15px Inter,sans-serif;color:#5e5e5e;background:none;border:0;border-radius:8px;padding:10px 22px;cursor:pointer;transition:color .3s ease}
+#modeSw button[aria-pressed=true]{color:#f2f2f2}#modeSw button:hover{color:#f2f2f2}
+#modeSw button:focus-visible{outline:2px solid #8a8a8a;outline-offset:2px}
+#modeKnob{position:absolute;top:4px;bottom:4px;left:4px;border-radius:8px;background:#3a3a3a;transition:transform .45s cubic-bezier(.6,0,.2,1),width .45s cubic-bezier(.6,0,.2,1)}
 .hstep{opacity:.38;transition:opacity .35s ease}.hstep.on{opacity:1}.hstep.done{opacity:.7}
 .hbar{display:block;height:2px;background:#2a2a2a;border-radius:2px;overflow:hidden;margin-bottom:22px}.hbar i{display:block;height:100%;width:0;background:var(--g)}
 .hnum{display:inline-block;margin:0;font-family:'Space Grotesk',sans-serif;font-size:44px;line-height:1;background:linear-gradient(180deg,#ffffff,#8f8f8f);-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -176,21 +179,24 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 
 
 <section id="download" data-rv="download" class="sec" style="max-width:1200px;margin:0 auto;padding:60px 24px 120px">
-<div class="rv-pop" style="background:var(--g);color:#000;border-radius:36px;padding:72px 56px;display:flex;flex-wrap:wrap;gap:40px;align-items:flex-end;justify-content:space-between">
+<div class="rv-pop" id="dlCard" style="position:relative;overflow:hidden;background:#0b0b0b;border:1px solid #1c1c1c;color:#f2f2f2;border-radius:36px;padding:72px 56px">
+<div id="dlWave" aria-hidden="true" style="position:absolute;left:0;right:0;top:50%;height:78%;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;gap:clamp(6px,1.1vw,16px);opacity:.22;pointer-events:none"></div>
+<div style="position:relative;display:flex;flex-wrap:wrap;gap:40px;align-items:flex-end;justify-content:space-between">
 <div style="flex:1 1 420px">
-<h2 style="margin:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:clamp(48px,7vw,104px);line-height:.95;letter-spacing:-.04em">Stop typing.<br>Start talking.</h2>
-<p style="margin:24px 0 0;font-size:18px;color:#2b2406">Version <span id="dlVer">1.2.1</span> · free</p>
+<h2 style="margin:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:clamp(48px,7vw,104px);line-height:.95;letter-spacing:-.04em"><span class="slv">Stop typing.</span><br><span style="color:#5e5e5e">Start talking.</span></h2>
+<p style="margin:24px 0 0;font-size:18px;color:#5e5e5e">Version <span id="dlVer">1.2.1</span> · free</p>
 </div>
 <div style="display:flex;flex-direction:column;gap:12px;flex:0 1 320px">
-<a id="dlDeb" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_1.2.1_amd64.deb" download class="rv rv-d1" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Ubuntu / Debian <span style="color:#8a8a8a;font-weight:400">.deb</span></a>
-<a id="dlExe" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_Installer.exe" download class="rv rv-d2" style="background:#000;color:#f2f2f2;padding:20px 26px;border-radius:18px;font-weight:600;font-size:17px;display:flex;justify-content:space-between">Windows 10 / 11 <span style="color:#8a8a8a;font-weight:400">.exe</span></a>
+<a id="dlDeb" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_1.2.1_amd64.deb" download class="rv rv-d1 glass"><span class="slv">Ubuntu / Debian</span><span class="ext">.deb</span></a>
+<a id="dlExe" href="https://github.com/vis89-svg/Wavefrom/releases/download/v1.2.1/Waveform_Installer.exe" download class="rv rv-d2 glass"><span class="slv">Windows 10 / 11</span><span class="ext">.exe</span></a>
+</div>
 </div>
 </div>
 </section>
 
 <footer style="max-width:1200px;margin:0 auto;padding:32px 24px 48px;border-top:1px solid #1c1c1c;display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center;color:#8a8a8a;font-size:14px">
 <span style="display:inline-flex;align-items:center;gap:8px;color:#f2f2f2;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="fg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#8f8f8f"/></linearGradient></defs><rect x="2.65" y="9.59" width="1.9" height="4.82" rx="0.95" fill="url(#fg)" opacity="0.55"/><rect x="5.45" y="6.35" width="1.9" height="11.30" rx="0.95" fill="url(#fg)" opacity="0.74"/><rect x="8.25" y="5.82" width="1.9" height="12.37" rx="0.95" fill="url(#fg)" opacity="0.91"/><rect x="11.05" y="3.50" width="1.9" height="17.00" rx="0.95" fill="url(#fg)" opacity="1.00"/><rect x="13.85" y="4.88" width="1.9" height="14.24" rx="0.95" fill="url(#fg)" opacity="0.91"/><rect x="16.65" y="7.59" width="1.9" height="8.83" rx="0.95" fill="url(#fg)" opacity="0.74"/><rect x="19.45" y="9.59" width="1.9" height="4.82" rx="0.95" fill="url(#fg)" opacity="0.55"/></svg>Waveform</span>
-<span style="color:#5e5e5e">Speech model: NVIDIA Parakeet, running on your device</span>
+<span style="color:#5e5e5e">Speech model : NVIDIA Parakeet, running on your device</span>
 </footer>
 </div>
 <script>
@@ -235,6 +241,13 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
   setBars(heroBars, still);
   setBars(logoBars, still);
   setBars(recBars, still);
+  // Big slow waveform behind the download buttons.
+  var dlBars = makeBars($('dlWave'), 'clamp(8px,1.3vw,18px)', '999px', SILVER);
+  setBars(dlBars, still);
+  var dlSeen = false;
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(function (e) { dlSeen = e[0].isIntersecting; }).observe($('dlCard'));
+  }
 
   // ---- Demo: hold mode (Ctrl + Win), then hands-free (Alt + A or the mic).
   var textA = 'Hey team, quick update: the new build is out. Dictation is faster after you let go.';
@@ -353,7 +366,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
   var MIC_BASE = $('mic').style.cssText.replace(/opacity:.*$/, '');
   var MIC_OFF = 'opacity:0;transform:translateX(-22px);background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
   var MIC_ON = 'opacity:1;transform:none;background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
-  var MIC_HOT = 'opacity:1;transform:none;background:#1a1a1a;border:1px solid #cfcfcf;color:#ffffff;box-shadow:0 0 0 5px rgba(242,194,48,.18),0 0 18px rgba(242,194,48,.55)';
+  var MIC_HOT = 'opacity:1;transform:none;background:#1a1a1a;border:1px solid #cfcfcf;color:#ffffff;box-shadow:0 0 0 5px rgba(255,255,255,.12),0 0 18px rgba(255,255,255,.35)';
 
   var last = {};
   function set(id, prop, val) {
@@ -480,6 +493,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
         prev = now;
         var t = 1.15 + (now - t0) / 1000;
         setBars(heroBars, wave(t));
+        if (dlSeen) setBars(dlBars, wave(t * 0.6 + 3));
         if (demoT0 !== null) demo((now - demoT0) % cycle, t);
       }
       raf = requestAnimationFrame(step);
