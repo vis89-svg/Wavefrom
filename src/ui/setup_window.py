@@ -505,8 +505,16 @@ class SetupWindow(QDialog):
                  model_status: Callable[[], str] | None = None,
                  on_finish: Callable[[], None] | None = None,
                  keyboard_problem: Callable[[], str] | None = None,
-                 open_mic: bool = True) -> None:
+                 open_mic: bool = True,
+                 on_close: Callable[[], None] | None = None,
+                 retry_model: Callable[[], None] | None = None) -> None:
         super().__init__(parent)
+        self._on_close = on_close
+        self._retry_model_cb = retry_model
+        self._next_on = False
+        self._mic_heard = False
+        self._dictated = False
+        self._try_ok = False
         self._hotkey = hotkey
         self._on_key_saved = on_key_saved
         self._save_key = save_key or _default_save_key
@@ -568,12 +576,10 @@ class SetupWindow(QDialog):
         bl.addWidget(brand_txt)
         fl.addWidget(self._brand)
         fl.addStretch()
-        self._back = _NavButton(False)
-        self._back.clicked.connect(lambda: self._go(self._index - 1))
-        fl.addWidget(self._back)
         fl.addSpacing(10)
         self._next = _NavButton(True)
-        self._next.clicked.connect(lambda: self._go(self._index + 1))
+        self._next.clicked.connect(
+            lambda: self._next_on and self._go(self._index + 1))
         self._next_fx = QGraphicsOpacityEffect(self._next)
         self._next.setGraphicsEffect(self._next_fx)
         self._next_anim = QPropertyAnimation(self._next_fx, b"opacity", self)
@@ -622,6 +628,7 @@ class SetupWindow(QDialog):
         return self._pages[self._index][0]
 
     def _set_next(self, visible: bool, animate: bool = False) -> None:
+        self._next_on = visible
         self._next.setEnabled(visible)
         self._next_anim.stop()
         if animate and visible:
@@ -645,10 +652,11 @@ class SetupWindow(QDialog):
         name, page = self._pages[i]
         self._stack.setCurrentWidget(page)
         self._brand.setVisible(name in ("welcome", "model"))
-        self._back.setVisible(i > 0)
+        # A passed page stays passed: there is no back arrow.
         last = i == len(self._pages) - 1
         self._next.setVisible(not last)
-        self._set_next(not last)
+        # The arrow shows only once this page's step is really done.
+        self._set_next(not last and self._step_done(name))
         if name == "welcome":
             self._start_welcome()
         elif name == "model":
@@ -661,6 +669,24 @@ class SetupWindow(QDialog):
         elif name == "try":
             self._try_box.setFocus()
             self._key_filter(True)
+
+    def _step_done(self, name: str) -> bool:
+        if name == "model":
+            return self._model_is_ready()
+        if name == "key":
+            return self._key_ok
+        if name == "keyboard":
+            return not self._keyboard_problem()
+        if name == "mic":
+            return self._mic_heard
+        if name == "try":
+            return self._try_ok
+        return False   # welcome: its system check shows the arrow
+
+    def _unlock(self, name: str) -> None:
+        """This page's step just got done: fade the arrow in."""
+        if self.current_page() == name and not self._next_on:
+            self._set_next(True, animate=True)
 
     # ------------------------------------------------------------ welcome
     def _build_welcome(self) -> QWidget:
@@ -736,35 +762,106 @@ class SetupWindow(QDialog):
         sub = _label("NVIDIA speech model runs on your computer.", "p")
         self._m_bar = _Bar()
         self._m_text = _label(f"0 of {self._model_mb} MB", "sm")
-        return self._page(chip, 18, title, 8, sub, 24, self._m_bar, 10, self._m_text)
+        self._m_retry = QPushButton("Try again")
+        self._m_retry.setObjectName("ghost")
+        self._m_retry.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._m_retry.clicked.connect(self._retry_model)
+        self._m_retry.hide()
+        # After the download: unpack + load, shown like the welcome check.
+        self._m_inst = QWidget()
+        self._m_inst.setFixedSize(360, 24)
+        il = QHBoxLayout(self._m_inst)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(8)
+        il.addStretch()
+        il.addWidget(_Spinner())
+        inst_text = QLabel("Installing…")
+        inst_text.setStyleSheet(f"color: #6a6a6a; font: 12px '{T.SANS}';")
+        il.addWidget(inst_text)
+        il.addStretch()
+        self._m_inst_fx = QGraphicsOpacityEffect(self._m_inst)
+        self._m_inst.setGraphicsEffect(self._m_inst_fx)
+        self._m_inst_fx.setOpacity(0)
+        self._m_installing = False
+        self._m_done = False
+        return self._page(chip, 18, title, 8, sub, 24, self._m_bar, 10,
+                          self._m_text, 10, self._m_retry, 0, self._m_inst)
 
-    def _model_tick(self) -> None:
-        st = ""
+    def _set_installing(self, on: bool) -> None:
+        if on != self._m_installing:
+            self._m_installing = on
+            self._m_inst_fx.setOpacity(1.0 if on else 0.0)
+
+    def _model_done(self) -> None:
+        """Ready: fade "Installing…" out, then fade the arrow in, the same
+        way the welcome page's system check finishes."""
+        if self._m_done:
+            return
+        self._m_done = True
+        if self._m_installing:
+            self._m_installing = False
+            anim = QPropertyAnimation(self._m_inst_fx, b"opacity", self)
+            anim.setDuration(300)
+            anim.setStartValue(1.0)
+            anim.setEndValue(0.0)
+            anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+            QTimer.singleShot(350, lambda: self._unlock("model"))
+        else:
+            self._unlock("model")
+
+    def _model_state(self) -> str:
         if self._model_status is not None:
             try:
-                st = str(self._model_status() or "")
+                return str(self._model_status() or "")
             except Exception:
-                st = ""
+                return ""
+        return ""
+
+    def _model_is_ready(self) -> bool:
+        st = self._model_state()
+        return st == "ready" or (not st and self._model_ready())
+
+    def _retry_model(self) -> None:
+        self._m_retry.hide()
+        self._m_text.setObjectName("sm")
+        self._m_text.setText("Trying again…")
+        if self._retry_model_cb is not None:
+            try:
+                self._retry_model_cb()
+            except Exception as e:
+                log.warning("Model retry failed: %s", e)
+        self._model_tick()
+
+    def _model_tick(self) -> None:
+        st = self._model_state()
         mb = self._model_mb
-        if st == "ready" or (not st and self._model_ready()):
+        if not st.startswith("error"):
+            self._m_retry.hide()
+        if self._model_is_ready():
             self._m_bar.set(1)
             self._m_text.setObjectName("sm")
-            self._m_text.setText(f"{mb} of {mb} MB · ready")
+            self._m_text.setText(f"{mb} of {mb} MB")
+            self._model_done()
         elif st.startswith("downloading"):
             try:
                 frac = int(st.split()[1].rstrip("%")) / 100
             except (IndexError, ValueError):
                 frac = 0.0
             self._m_bar.set(frac)
-            self._m_text.setText(f"{round(frac * mb)} of {mb} MB")
+            self._m_text.setObjectName("sm")
+            self._m_text.setText(f"{round(min(frac, 1.0) * mb)} of {mb} MB")
+            self._set_installing(frac >= 1)   # downloaded: now unpacking
         elif st.startswith("error"):
+            self._set_installing(False)
             self._m_text.setObjectName("error")
-            self._m_text.setText("Couldn't get the speech model. Check your "
-                                 "internet connection and restart Waveform.")
+            self._m_text.setText("Couldn't get the speech model. "
+                                 "Check your internet connection.")
+            self._m_retry.setVisible(self._retry_model_cb is not None)
         else:   # loading (already downloaded) or starting
             if self._model_ready():
                 self._m_bar.set(1)
-                self._m_text.setText(f"{mb} of {mb} MB · loading")
+                self._m_text.setText(f"{mb} of {mb} MB")
+                self._set_installing(True)
             else:
                 self._m_text.setText(f"0 of {mb} MB")
         self._m_text.style().unpolish(self._m_text)
@@ -849,6 +946,7 @@ class SetupWindow(QDialog):
         self._try_box.setEnabled(True)
         self._done_btn.setEnabled(True)
         self._skip_btn.hide()
+        self._unlock("key")
 
     def _show_key_status(self, ok: bool, msg: str) -> None:
         self._key_status.setObjectName("ok" if ok else "error")
@@ -895,6 +993,7 @@ class SetupWindow(QDialog):
         else:
             self._kb_status.setObjectName("ok")
             self._kb_status.setText("Keyboard access is on.")
+            self._unlock("keyboard")
         self._kb_status.style().unpolish(self._kb_status)
         self._kb_status.style().polish(self._kb_status)
 
@@ -965,6 +1064,9 @@ class SetupWindow(QDialog):
             state = "listening"
         if state != getattr(self, "mic_state", ""):
             self._set_mic_state(state)
+        if state == "good" and not self._mic_heard:
+            self._mic_heard = True
+            self._unlock("mic")
         self._mic_wave.target = min(1.0, max(0.06, (db + 60) / 35))
 
     def _stop_mic(self) -> None:
@@ -1033,9 +1135,19 @@ class SetupWindow(QDialog):
                 chip.style().unpolish(chip)
                 chip.style().polish(chip)
 
+    def note_dictation(self, *_a) -> None:
+        """A dictation just finished (connected to the app's history signal)."""
+        self._dictated = True
+        QTimer.singleShot(300, self._on_try_text)
+
     def _on_try_text(self) -> None:
-        if self._try_box.toPlainText().strip() and not self._try_status.text():
+        # Typing by hand doesn't count: the step passes only once a real
+        # dictation has finished and its words are in the box.
+        if (self._dictated and not self._try_ok
+                and self._try_box.toPlainText().strip()):
+            self._try_ok = True
             self._try_status.setText("It works! You can now dictate into any app.")
+            self._unlock("try")
 
     # -------------------------------------------------------------- ready
     def _build_ready(self) -> QWidget:
@@ -1063,9 +1175,16 @@ class SetupWindow(QDialog):
         self._stop_mic()
         self._model_timer.stop()
         self._key_filter(False)
-        if self._key_ok:
-            mark_setup_done()   # don't show the walkthrough again
+        # Only finishing marks setup done; closing early brings it back
+        # on the next start.
         super().closeEvent(event)
+        # Finished or closed early: either way the app opens next.
+        on_close, self._on_close = self._on_close, None
+        if on_close:
+            try:
+                on_close()
+            except Exception as e:
+                log.warning("Setup close hook failed: %s", e)
 
 
 def _linux_keyboard_problem() -> str:

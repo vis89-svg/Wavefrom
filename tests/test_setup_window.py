@@ -39,6 +39,10 @@ def test_valid_key_is_saved_and_unlocks_try_step():
     assert saved == ["gsk_test"]
     assert hooks == [1]
     assert win._try_box.isEnabled()
+    win._try_box.setPlainText("Typed by hand")
+    assert win._try_status.text() == ""     # typing alone doesn't pass
+    win._try_box.clear()
+    win._dictated = True                    # a real dictation finished
     win._try_box.setPlainText("Hello, this is my first dictation.")
     assert "It works" in win._try_status.text()
 
@@ -141,3 +145,137 @@ def test_needs_setup_ignores_empty_history(tmp_path, monkeypatch):
     assert not S.needs_setup()
     db.write_bytes(b"not a database")
     assert S.needs_setup()
+
+
+def test_closing_setup_opens_the_app_once(tmp_path, monkeypatch):
+    """On first run only the setup window shows; the main window opens when
+    setup is finished or closed early, and only once."""
+    import src.config as C
+    monkeypatch.setattr(C, "BASE_DIR", tmp_path)
+    for finish in (True, False):
+        opened = []
+        win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                          keyboard_problem=lambda: "",
+                          on_close=lambda: opened.append(1))
+        win.show()
+        if finish:
+            win._finish()
+        else:
+            win.close()
+        win.close()
+        assert opened == [1]
+
+
+def _local_win(**kw):
+    kw.setdefault("keyboard_problem", lambda: "")
+    return SetupWindow("ctrl+win", local=True, open_mic=False, **kw)
+
+
+def _click_next(win):
+    win._next.click()
+    _app.processEvents()
+
+
+def test_no_back_arrow_on_any_page():
+    win = _local_win(model_status=lambda: "ready")
+    assert not hasattr(win, "_back")
+    for i in range(len(win.page_names())):
+        win._go(i)
+        assert win.current_page() == win.page_names()[i]
+
+
+def test_model_page_locks_next_until_the_model_is_ready():
+    st = {"v": "downloading 40%"}
+    win = _local_win(model_status=lambda: st["v"])
+    win._go(win.page_names().index("model"))
+    assert not win._next.isEnabled()
+    _click_next(win)
+    assert win.current_page() == "model"      # can't skip the download
+    st["v"] = "downloading 99%"
+    win._model_tick()
+    assert win._m_inst_fx.opacity() == 0       # still downloading
+    st["v"] = "downloading 100%"
+    win._model_tick()
+    mb = win._model_mb
+    assert win._m_text.text() == f"{mb} of {mb} MB"
+    assert win._m_inst_fx.opacity() == 1       # "Installing..." shows
+    assert not win._next.isEnabled()
+    st["v"] = "loading"                        # recognizer building
+    win._model_tick()
+    assert not win._next.isEnabled()
+    st["v"] = "ready"
+    win._model_tick()
+    assert _wait_for(lambda: win._next.isEnabled())   # fades in after it
+    _click_next(win)
+    assert win.current_page() == "mic"
+
+
+def test_model_error_offers_try_again():
+    st = {"v": "error: connection reset"}
+    retries = []
+    win = _local_win(model_status=lambda: st["v"],
+                     retry_model=lambda: (retries.append(1),
+                                          st.update(v="downloading 60%")))
+    win._go(win.page_names().index("model"))
+    assert not win._m_retry.isHidden()
+    assert not win._next.isEnabled()
+    win._m_retry.click()
+    assert retries == [1]
+    assert win._m_retry.isHidden()
+    assert win._m_text.text().startswith(f"{round(0.6 * win._model_mb)} of")
+
+
+def test_mic_page_locks_next_until_a_voice_is_heard():
+    win = _local_win()
+    win._go(win.page_names().index("mic"))
+    assert not win._next.isEnabled()
+    win.feed_level(-40)
+    win._mic_tick()
+    assert not win._next.isEnabled()          # too quiet doesn't count
+    win.feed_level(-20)
+    win._mic_tick()
+    assert win._next.isEnabled()
+    win.feed_level(-90)                       # going quiet again keeps it
+    for _ in range(80):
+        win._mic_tick()
+    assert win._next.isEnabled()
+
+
+def test_try_page_locks_next_until_a_real_dictation():
+    win = _local_win()
+    win._go(win.page_names().index("try"))
+    assert not win._next.isEnabled()
+    win._try_box.setPlainText("typed by hand")
+    assert not win._next.isEnabled()
+    win._try_box.clear()
+    win.note_dictation()
+    win._try_box.setPlainText("Hello from my voice.")
+    assert win._next.isEnabled()
+    _click_next(win)
+    assert win.current_page() == "ready"
+
+
+def test_keyboard_page_locks_next_until_access_works():
+    blocked = {"v": "blocked"}
+    win = _local_win(keyboard_problem=lambda: blocked["v"])
+    win._go(win.page_names().index("keyboard"))
+    assert not win._next.isEnabled()
+    win._recheck_keyboard()
+    assert not win._next.isEnabled()
+    blocked["v"] = ""
+    win._recheck_keyboard()
+    assert win._next.isEnabled()
+
+
+def test_closing_early_keeps_setup_for_next_start(tmp_path, monkeypatch):
+    import src.config as C
+    from src.ui import setup_window as S
+    monkeypatch.setattr(C, "BASE_DIR", tmp_path)
+    win = _local_win(model_status=lambda: "ready")
+    win.show()
+    win.close()
+    assert S.needs_setup()
+    win = _local_win(model_status=lambda: "ready")
+    win.show()
+    win._finish()
+    assert not S.needs_setup()

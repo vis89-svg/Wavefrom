@@ -30,6 +30,8 @@ import shutil
 import tarfile
 import threading
 import time
+import http.client
+import urllib.error
 import urllib.request
 import wave
 from collections import OrderedDict
@@ -114,28 +116,68 @@ def model_ready(model_key: str = DEFAULT_MODEL) -> bool:
                 and (d / VAD_FILE).is_file())
 
 
-def _download(url: str, dest: Path, progress=None) -> None:
-    """Download to `dest` atomically (via a .part file)."""
+DOWNLOAD_TRIES = 5
+
+
+def _download(url: str, dest: Path, progress=None, tries: int = DOWNLOAD_TRIES,
+              wait: float = 2.0) -> None:
+    """Download to `dest` atomically (via a .part file).
+
+    A dropped connection is retried a few times, and every try (and every
+    later app start) resumes from the bytes already in the .part file
+    instead of starting again from zero."""
     part = dest.with_name(dest.name + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "Waveform"})
-    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        last = 0.0
-        while True:
-            chunk = resp.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-            done += len(chunk)
-            now = time.monotonic()
-            if progress and total and now - last > 0.5:
-                last = now
-                progress(done / total)
-    if total and done != total:
-        part.unlink(missing_ok=True)
-        raise OSError(f"incomplete download of {url} ({done}/{total} bytes)")
+    for attempt in range(1, tries + 1):
+        try:
+            _download_once(url, part, progress)
+            break
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == tries:
+                raise
+            log.warning("Download interrupted (%s); retrying (%d/%d)",
+                        e, attempt, tries - 1)
+            time.sleep(wait * attempt)
     os.replace(part, dest)
+
+
+def _download_once(url: str, part: Path, progress=None) -> None:
+    have = part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": "Waveform"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        resp = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and have:   # the .part already holds the whole file
+            return
+        raise
+    with resp:
+        if have and resp.status == 206:
+            done = have
+            total = have + int(resp.headers.get("Content-Length") or 0)
+            mode = "ab"
+            log.info("Resuming download at %d MB", have >> 20)
+        else:                        # no resume support: start over
+            done = 0
+            total = int(resp.headers.get("Content-Length") or 0)
+            mode = "wb"
+        last = 0.0
+        with open(part, mode) as f:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                now = time.monotonic()
+                if progress and total and now - last > 0.5:
+                    last = now
+                    progress(done / total)
+    if total and done != total:
+        raise OSError(f"incomplete download of {url} ({done}/{total} bytes)")
+    if progress:
+        progress(1.0)   # the last update is throttled: always report 100%
 
 
 def ensure_model(model_key: str = DEFAULT_MODEL, progress=None) -> None:
@@ -269,6 +311,16 @@ class ParakeetEngine:
 
     def wait_ready(self, timeout: float | None = None) -> bool:
         return self._ready.wait(timeout)
+
+    def retry(self) -> None:
+        """Try loading again after a failure (the setup's Try again). The
+        download picks up where it stopped."""
+        with self._lock:
+            if self._ready.is_set() or not self._error:
+                return
+            self._error = None
+        threading.Thread(target=self._load, daemon=True,
+                         name="parakeet-load").start()
 
     def _set_progress(self, frac: float) -> None:
         self._progress = frac
@@ -470,12 +522,21 @@ class ParakeetEngine:
         chunks no longer than CHUNK_SECS (boundaries fall in pauses)."""
         limit = int(CHUNK_SECS * SAMPLE_RATE)
         padded = []
-        for a, b in sorted(spans):
-            a, b = max(0, a - _PAD), min(n, b + _PAD)
+        prev_end = 0                      # previous span's unpadded end
+        for a0, b0 in sorted(spans):
+            a, b = max(0, a0 - _PAD), min(n, b0 + _PAD)
             if padded and a <= padded[-1][1]:
-                padded[-1] = (padded[-1][0], max(padded[-1][1], b))
+                if b - padded[-1][0] <= limit:
+                    padded[-1] = (padded[-1][0], max(padded[-1][1], b))
+                else:
+                    # A short pause (under twice the padding) must not glue
+                    # phrases past the chunk limit: cut in the middle of it.
+                    mid = max(padded[-1][0] + 1, (prev_end + a0) // 2)
+                    padded[-1] = (padded[-1][0], mid)
+                    padded.append((mid, b))
             else:
                 padded.append((a, b))
+            prev_end = max(prev_end, b0)
         chunks: list[tuple[int, int]] = []
         for a, b in padded:
             if chunks and b - chunks[-1][0] <= limit:

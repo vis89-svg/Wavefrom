@@ -1,6 +1,6 @@
 APP_NAME = "Waveform"
 APP_ID = "waveform.dictation"
-VERSION = "1.4.2"
+VERSION = "1.4.4"
 AUTHOR = "XgenF1"
 
 def build_label() -> str:

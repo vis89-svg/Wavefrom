@@ -692,6 +692,15 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
     from src.update_check import check_for_updates_async
     check_for_updates_async()
 
+    # First run (or cloud mode without a key) shows the setup walkthrough
+    # on its own; the main window opens once it is finished or closed.
+    try:
+        from src.ui.setup_window import needs_setup
+        show_setup = needs_setup(settings.use_cloud, get_api_key())
+    except Exception as e:
+        log.warning("Setup check failed: %s", e)
+        show_setup = settings.use_cloud and not get_api_key()
+
     # Main app shell window (History + Settings pages)
     main_win = None
     dash_page = None
@@ -723,9 +732,10 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         main_win = MainWindow(hist_page, settings_page,
                               display_name=display_name,
                               dashboard_page=dash_page)
-        main_win.show()
-        main_win.raise_()
-        main_win.activateWindow()
+        if not show_setup:
+            main_win.show()
+            main_win.raise_()
+            main_win.activateWindow()
         history_bridge.updated.connect(
             main_win.refresh_history, Qt.ConnectionType.QueuedConnection)
     except Exception as e:
@@ -734,23 +744,22 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
 
     # First run (or cloud mode without a key): the setup walkthrough.
     setup_win = None
-    try:
-        from src.ui.setup_window import needs_setup
-        show_setup = needs_setup(settings.use_cloud, get_api_key())
-    except Exception as e:
-        log.warning("Setup check failed: %s", e)
-        show_setup = settings.use_cloud and not get_api_key()
     if show_setup:
         try:
             from src.ui.setup_window import SetupWindow
             setup_win = SetupWindow(
                 settings.hotkey, on_key_saved=refresh_clients,
                 local=not settings.use_cloud,
-                model_status=lambda: getattr(engine._transcriber, "status", "ready"))
+                model_status=lambda: getattr(engine._transcriber, "status", "ready"),
+                on_close=on_show_main,
+                retry_model=getattr(engine._transcriber, "retry", None))
+            history_bridge.updated.connect(
+                setup_win.note_dictation, Qt.ConnectionType.QueuedConnection)
             QTimer.singleShot(300, lambda: (setup_win.show(), setup_win.raise_(),
                                             setup_win.activateWindow()))
         except Exception as e:
             log.warning("Failed to build setup window: %s", e)
+            on_show_main()
 
     # Show the dock bar AFTER the main window so it sits on top
     if overlay:

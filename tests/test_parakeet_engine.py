@@ -3,6 +3,7 @@
 No model download or sherpa-onnx inference happens here; a separate
 benchmark (run manually) covers real decoding."""
 import io
+import time
 import json
 import wave
 
@@ -166,3 +167,108 @@ def test_prefetch_at_pause_caches_the_whole_short_clip(monkeypatch, tmp_path):
     assert eng.prefetch(audio, include_last=True) == 1   # paused: decoded
     assert eng.transcribe_bytes(audio) == "hello there"  # release: reused
     assert len(calls) == 1
+
+
+class _Resp:
+    def __init__(self, data, status=200, total=None):
+        self._data, self.status = data, status
+        self.headers = {"Content-Length": str(len(data) if total is None else total)}
+
+    def read(self, n):
+        out, self._data = self._data[:n], self._data[n:]
+        return out
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_download_resumes_and_retries(monkeypatch, tmp_path):
+    import src.parakeet_engine as P
+    body = bytes(range(256)) * 40            # 10 KB
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        rng = req.get_header("Range")
+        calls.append(rng)
+        if len(calls) == 1:                  # first try: drops half way
+            return _Resp(body[:4000], total=len(body))
+        start = int(rng.split("=")[1].rstrip("-"))
+        return _Resp(body[start:], status=206)
+
+    monkeypatch.setattr(P.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    dest = tmp_path / "model.tar.bz2"
+    P._download("http://x/model", dest)
+    assert dest.read_bytes() == body
+    assert calls == [None, "bytes=4000-"]    # second try resumed, not restarted
+    assert not (tmp_path / "model.tar.bz2.part").exists()
+
+
+def test_download_keeps_partial_file_for_next_start(monkeypatch, tmp_path):
+    import src.parakeet_engine as P
+    body = b"x" * 5000
+
+    def broken(req, timeout=None):
+        if req.get_header("Range"):
+            raise OSError("network down")
+        return _Resp(body[:2000], total=len(body))
+
+    monkeypatch.setattr(P.urllib.request, "urlopen", broken)
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    dest = tmp_path / "m.bin"
+    try:
+        P._download("http://x/m", dest, tries=3)
+        raise AssertionError("should have failed")
+    except OSError:
+        pass
+    assert (tmp_path / "m.bin.part").stat().st_size == 2000   # kept to resume
+
+
+def test_retry_reloads_after_an_error(monkeypatch):
+    import src.parakeet_engine as P
+    t = P.ParakeetEngine.__new__(P.ParakeetEngine)
+    import threading
+    t._lock, t._ready, t._error = threading.Lock(), threading.Event(), "boom"
+    started = []
+    monkeypatch.setattr(P.ParakeetEngine, "_load", lambda self: started.append(1))
+    t.retry()
+    for _ in range(100):
+        if started:
+            break
+        time.sleep(0.01)
+    assert started == [1] and t._error is None
+    t._error = None
+    t.retry()                                # nothing to retry
+    time.sleep(0.05)
+    assert started == [1]
+
+
+def test_download_reports_100_percent_at_the_end(monkeypatch, tmp_path):
+    import src.parakeet_engine as P
+    body = b"y" * 3000
+    monkeypatch.setattr(P.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(body))
+    seen = []
+    P._download("http://x/m", tmp_path / "m.bin", progress=seen.append)
+    assert seen and seen[-1] == 1.0
+
+
+def test_short_pauses_still_cut_chunks_at_the_limit():
+    """Phrases with pauses under twice the padding used to be glued into
+    one chunk past CHUNK_SECS (65 s of fast speech became one piece)."""
+    R = pe.SAMPLE_RATE
+    spans, t = [], 0.0
+    for _ in range(20):
+        spans.append((int(t * R), int((t + 3) * R)))
+        t += 3.3                                 # 0.3 s pauses
+    chunks = pe.ParakeetEngine._chunks(spans, int(t * R))
+    assert len(chunks) > 1
+    assert all(b - a <= pe.CHUNK_SECS * R for a, b in chunks)
+    assert chunks[0][0] == 0
+    for (a1, b1), (a2, b2) in zip(chunks, chunks[1:]):
+        assert b1 <= a2                          # no overlap, cut in a pause
+    for a, b in spans:                           # every phrase kept whole
+        assert any(ca <= a and b <= cb for ca, cb in chunks)
