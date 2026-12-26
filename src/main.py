@@ -147,6 +147,10 @@ def _cmd_dictate(args: argparse.Namespace) -> int:
 
     if not acquire_mutex(APP_ID):
         _close_splash()
+        from src.single_instance import ask_running_to_show
+        if ask_running_to_show(APP_ID):
+            log.info("Already running: asked it to show its window.")
+            return 0
         toast_win(APP_NAME, "Already running (check the tray icon).")
         log.warning("Another instance is already running; exiting.")
         return 0
@@ -760,6 +764,21 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
         except Exception as e:
             log.warning("Failed to build setup window: %s", e)
             on_show_main()
+
+    # Launching Waveform again while it runs opens this window instead of
+    # only saying "already running". Setup, while open, comes first.
+    def on_activate() -> None:
+        if setup_win is not None and setup_win.isVisible():
+            setup_win.showNormal()
+            setup_win.raise_()
+            setup_win.activateWindow()
+        else:
+            if main_win:
+                main_win.showNormal()
+            on_show_main()
+
+    from src.single_instance import listen_for_show
+    listen_for_show(APP_ID, on_activate)
 
     # Show the dock bar AFTER the main window so it sits on top
     if overlay:

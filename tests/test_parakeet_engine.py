@@ -272,3 +272,32 @@ def test_short_pauses_still_cut_chunks_at_the_limit():
         assert b1 <= a2                          # no overlap, cut in a pause
     for a, b in spans:                           # every phrase kept whole
         assert any(ca <= a and b <= cb for ca, cb in chunks)
+
+
+def test_extract_one_pass_matches_and_skips_samples(tmp_path):
+    import tarfile
+    src = tmp_path / "src" / "model-folder"
+    (src / "test_wavs").mkdir(parents=True)
+    (src / "encoder.int8.onnx").write_bytes(b"E" * 5000)
+    (src / "tokens.txt").write_text("a 0\nb 1\n")
+    (src / "test_wavs" / "0.wav").write_bytes(b"W" * 100)
+    archive = tmp_path / "m.tar.bz2"
+    with tarfile.open(archive, "w:bz2") as tar:
+        tar.add(src, arcname="model-folder")
+    opened = []
+    real_open = tarfile.open
+
+    def spy(*a, **k):
+        opened.append(a[1] if len(a) > 1 else k.get("mode"))
+        return real_open(*a, **k)
+
+    tarfile.open = spy
+    try:
+        pe._extract_one_pass(archive, tmp_path / "out")
+    finally:
+        tarfile.open = real_open
+    out = tmp_path / "out" / "model-folder"
+    assert opened == ["r|bz2"]                    # streamed: read once
+    assert (out / "encoder.int8.onnx").read_bytes() == b"E" * 5000
+    assert (out / "tokens.txt").read_text() == "a 0\nb 1\n"
+    assert not (out / "test_wavs" / "0.wav").exists()

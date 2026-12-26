@@ -199,13 +199,7 @@ def ensure_model(model_key: str = DEFAULT_MODEL, progress=None) -> None:
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
     try:
-        with tarfile.open(archive, "r:bz2") as tar:
-            members = [m for m in tar.getmembers()
-                       if "test_wavs" not in m.name]
-            try:
-                tar.extractall(staging, members=members, filter="data")
-            except TypeError:  # Python without extraction filters
-                tar.extractall(staging, members=members)
+        _extract_one_pass(archive, staging)
         extracted = staging / spec.folder
         if not _model_files(extracted):
             raise OSError("model archive is missing expected files")
@@ -215,6 +209,20 @@ def ensure_model(model_key: str = DEFAULT_MODEL, progress=None) -> None:
         shutil.rmtree(staging, ignore_errors=True)
         archive.unlink(missing_ok=True)
     log.info("Speech model %s ready", spec.key)
+
+
+def _extract_one_pass(archive: Path, dest: Path) -> None:
+    """Unpack a .tar.bz2 reading it once, start to end. Listing the members
+    first (getmembers) and then extracting decompresses the whole archive
+    twice, which doubled the "Installing..." time on slower computers."""
+    with tarfile.open(archive, "r|bz2") as tar:
+        for m in tar:
+            if "test_wavs" in m.name:   # sample audio we don't need
+                continue
+            try:
+                tar.extract(m, dest, filter="data")
+            except TypeError:           # Python without extraction filters
+                tar.extract(m, dest)
 
 
 def _pcm_float(audio_bytes: bytes) -> np.ndarray:
