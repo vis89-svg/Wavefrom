@@ -40,6 +40,11 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 @keyframes strike{0%,25%{transform:scaleX(0)}40%,85%{transform:scaleX(1)}100%{transform:scaleX(0)}}
 .fixA{animation:fixA 3.2s ease infinite}.fixB{animation:fixB 3.2s ease infinite}.glow{animation:pulse 1.6s ease-out infinite}
 .js-rv .sec.in .rv-num{animation:num .7s cubic-bezier(.2,.7,.2,1) both}.js-rv .sec:not(.in) .lp{animation-play-state:paused}
+#modeSw{position:relative;display:inline-flex;align-self:flex-start;padding:4px;border:1px solid #2a2a2a;border-radius:12px;background:#000}
+#modeSw button{position:relative;z-index:1;font:600 15px Inter,sans-serif;color:#8a8a8a;background:none;border:0;border-radius:8px;padding:10px 22px;cursor:pointer;transition:color .3s ease}
+#modeSw button[aria-pressed=true]{color:#000}#modeSw button:hover{color:#f2f2f2}#modeSw button[aria-pressed=true]:hover{color:#000}
+#modeSw button:focus-visible{outline:2px solid var(--g);outline-offset:2px}
+#modeKnob{position:absolute;top:4px;bottom:4px;left:4px;border-radius:8px;background:var(--g);transition:transform .45s cubic-bezier(.6,0,.2,1),width .45s cubic-bezier(.6,0,.2,1)}
 .hstep{opacity:.38;transition:opacity .35s ease}.hstep.on{opacity:1}.hstep.done{opacity:.7}
 .hbar{display:block;height:2px;background:#2a2a2a;border-radius:2px;overflow:hidden;margin-bottom:22px}.hbar i{display:block;height:100%;width:0;background:var(--g)}
 .hnum{margin:0;font-family:'Space Grotesk',sans-serif;font-size:44px;line-height:1;color:var(--g)}
@@ -78,6 +83,11 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 <section id="how" data-rv="how" class="sec" style="max-width:1200px;margin:0 auto;padding:40px 24px 80px">
 <h2 class="rv" style="margin:0 0 40px;font-family:'Space Grotesk',sans-serif;font-size:clamp(40px,5vw,64px);letter-spacing:-.03em;line-height:1.05">Three steps.<br><span class="rv rv-d1" style="display:inline-block;color:#5e5e5e">No typing.</span></h2>
 <div id="demoCard" class="rv rv-d1" style="position:relative;background:#0b0b0b;border:1px solid #1c1c1c;border-radius:28px;padding:36px;display:flex;flex-direction:column;gap:22px">
+<div id="modeSw" role="group" aria-label="Show a mode">
+<span id="modeKnob" aria-hidden="true"></span>
+<button type="button" data-m="hold" aria-pressed="true">Hold to talk</button>
+<button type="button" data-m="free" aria-pressed="false">Hands-free</button>
+</div>
 <div id="hsteps" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;padding-bottom:30px;border-bottom:1px solid #1c1c1c">
 <div class="hstep" data-i="0"><span class="hbar"><i></i></span>
 <p class="hnum">01</p>
@@ -103,7 +113,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
 <span style="margin-left:6px;font-size:14px;color:#5e5e5e;white-space:nowrap">or click the mic</span>
 </div>
 </div>
-<p style="margin:0;font-size:15px;color:#cfcfcf"><span id="mode" style="color:var(--g);font-weight:600">Hold to talk</span>  <span id="step">Waveform waits at the bottom of your screen</span></p>
+<p style="margin:0;font-size:15px;color:#cfcfcf"><span id="step">Waveform waits at the bottom of your screen</span></p>
 </div>
 <p style="margin:0;min-height:110px;font-size:24px;line-height:1.55;color:#f2f2f2"><span id="demoTyped"></span><span class="wf-caret" style="color:var(--g);font-weight:600">_</span></p>
 <div aria-hidden="true" style="position:relative;height:92px;display:flex;align-items:center;justify-content:center;border-top:1px solid #141414">
@@ -295,6 +305,45 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
     });
   }
 
+  // "Hold to talk | Hands-free" switch: follows the demo as it moves from
+  // one mode to the other, and jumps to the start of a mode when clicked.
+  function startOf(name) {
+    var at = 0;
+    for (var i = 0; i < phases.length && phases[i][0] !== name; i++) at += phases[i][1];
+    return at;
+  }
+  var modeStart = { hold: 0, free: startOf('swap') };
+  var swBtns = [].slice.call(document.querySelectorAll('#modeSw button'));
+  var swMode = '';
+  function modeSwitch(handsFree) {
+    var m = handsFree ? 'free' : 'hold';
+    if (m === swMode) return;
+    swMode = m;
+    swBtns.forEach(function (b) {
+      var on = b.getAttribute('data-m') === m;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (on) {
+        $('modeKnob').style.width = b.offsetWidth + 'px';
+        $('modeKnob').style.transform = 'translateX(' + (b.offsetLeft - 4) + 'px)';
+      }
+    });
+  }
+  function remeasure() { var m = swMode; swMode = ''; modeSwitch(m === 'free'); }
+  window.addEventListener('resize', remeasure);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(remeasure);  // Inter changes the widths
+  swBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      var m = b.getAttribute('data-m');
+      if (reduce.matches) {
+        // Still frame of that mode, finished.
+        demo(startOf(m === 'free' ? 'restB' : 'restA'), 1.15);
+        return;
+      }
+      demoT0 = performance.now() - modeStart[m];
+      demo(modeStart[m], 1.15);
+    });
+  });
+
   var MIC_BASE = $('mic').style.cssText.replace(/opacity:.*$/, '');
   var MIC_OFF = 'opacity:0;transform:translateX(-22px);background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
   var MIC_ON = 'opacity:1;transform:none;background:#0b0b0b;border:1px solid rgba(138,138,138,.55);color:#e6e6e6;box-shadow:none';
@@ -335,7 +384,7 @@ a{color:#f2f2f2;text-decoration:none}a:hover{color:#ffffff}
       typed = words.slice(0, n).join(' ');
     } else if (k === 'update' || k === 'restB') typed = textB;
 
-    set('mode', 'text', handsFree ? 'Hands-free' : 'Hold to talk');
+    modeSwitch(handsFree);
     set('step', 'text', captions[k]);
     steps(k, handsFree, dt);
     set('grpA', 'opacity', handsFree ? '0' : '1');
