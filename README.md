@@ -104,13 +104,16 @@ Copy `.env.example` to `.env` and add your `GROQ_API_KEY` (or paste it into Sett
 To build the Windows installer yourself:
 
 ```powershell
-.\build.ps1                              # produces dist\Waveform.exe
+.\build.ps1                              # produces dist\Waveform_Installer.exe
 ```
 
-That one file is both the app and its installer (no Inno Setup): run from
-anywhere else, it installs itself to `%LOCALAPPDATA%\Programs\Waveform`,
-adds Start menu / desktop shortcuts and a Settings > Apps entry, then opens
-the silver first-run walkthrough. Releases ship it as `Waveform_Installer.exe`.
+The app is built as a folder (`dist\Waveform`, so it starts instantly) and
+`Waveform_Installer.exe` carries it inside. The installer shows a silver
+window (Install -> progress bar -> Open Waveform), installs per user to
+`%LOCALAPPDATA%\Programs\Waveform` (no admin prompt; History and settings
+from older versions are kept), adds Start menu / desktop shortcuts and a
+Settings > Apps entry. Waveform then shows the same first-run walkthrough as
+on Ubuntu.
 
 Both installers are built by [GitHub Actions](.github/workflows/release.yml):
 every push to `developer` builds them (download from the run's page); a `v*`

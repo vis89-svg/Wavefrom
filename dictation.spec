@@ -24,40 +24,37 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-# Silver card shown from the first moment the exe runs (it also covers the
-# few seconds it takes to install itself), closed once the window is up.
-splash = Splash(
-    "assets\\splash.png",
-    binaries=a.binaries,
-    datas=a.datas,
-    text_pos=None,
-    always_on_top=False,
-)
-
+# Built as a folder (dist/Waveform/Waveform.exe + _internal), not one file:
+# it starts straight away instead of unpacking ~300 MB on every launch.
+# Waveform_Installer.exe (installer.spec) carries this folder and installs it.
 exe = EXE(
     pyz,
     a.scripts,
-    splash,
-    splash.binaries,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="Waveform",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    # Run elevated so the global keyboard hook + SendInput can also reach
-    # admin/elevated windows (else dictation silently fails there).
-    uac_admin=True,
+    # Runs as the normal user (no admin prompt on every launch), like on
+    # Ubuntu. Dictation into windows opened "as administrator" needs
+    # Waveform itself to be started as administrator.
     icon="assets\\app.ico",
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="Waveform",
 )

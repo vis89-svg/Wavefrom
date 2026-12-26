@@ -507,7 +507,8 @@ class SetupWindow(QDialog):
                  keyboard_problem: Callable[[], str] | None = None,
                  open_mic: bool = True,
                  on_close: Callable[[], None] | None = None,
-                 retry_model: Callable[[], None] | None = None) -> None:
+                 retry_model: Callable[[], None] | None = None,
+                 skip_welcome: bool = False) -> None:
         super().__init__(parent)
         self._on_close = on_close
         self._retry_model_cb = retry_model
@@ -600,7 +601,9 @@ class SetupWindow(QDialog):
         self._filtering = False
 
         self._index = -1
-        self._go(0)
+        # Windows: the installer already showed the welcome and system check,
+        # so the app carries on at the next step (the speech model).
+        self._go(1 if skip_welcome else 0)
 
     # ------------------------------------------------------------ helpers
     def _add(self, name: str, page: QWidget) -> None:
@@ -775,7 +778,7 @@ class SetupWindow(QDialog):
         il.setSpacing(8)
         il.addStretch()
         il.addWidget(_Spinner())
-        inst_text = QLabel("Installing…")
+        inst_text = QLabel("Installing")
         inst_text.setStyleSheet(f"color: #6a6a6a; font: 12px '{T.SANS}';")
         il.addWidget(inst_text)
         il.addStretch()
@@ -793,7 +796,7 @@ class SetupWindow(QDialog):
             self._m_inst_fx.setOpacity(1.0 if on else 0.0)
 
     def _model_done(self) -> None:
-        """Ready: fade "Installing…" out, then fade the arrow in, the same
+        """Ready: fade "Installing" out, then fade the arrow in, the same
         way the welcome page's system check finishes."""
         if self._m_done:
             return

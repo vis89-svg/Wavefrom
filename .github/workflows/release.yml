@@ -38,20 +38,32 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
-      - name: Test the Windows self-installer
+      - name: Test the Windows installer
         run: |
           pip install pytest
           python -m pytest -q tests/test_win_install.py
 
-      - name: Build Waveform.exe
+      - name: Build the app folder (dist/Waveform)
         run: pyinstaller --noconfirm --clean dictation.spec
 
-      - name: Stage it as the download (Waveform_Installer.exe)
+      - name: Check the app folder
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist\Waveform.exe")) { throw "dist\Waveform.exe not found after build" }
+          if (-not (Test-Path "dist\Waveform\Waveform.exe")) { throw "dist\Waveform\Waveform.exe not found" }
+          if (-not (Test-Path "dist\Waveform\_internal")) { throw "dist\Waveform\_internal not found" }
+          "{0:N0} MB" -f ((Get-ChildItem "dist\Waveform" -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Build the installer (Waveform_Installer.exe)
+        run: pyinstaller --noconfirm installer.spec
+
+      - name: Stage the download
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\Waveform_Installer.exe")) { throw "dist\Waveform_Installer.exe not found after build" }
+          $t = Start-Process "dist\Waveform_Installer.exe" -ArgumentList "--self-test" -PassThru -Wait
+          if ($t.ExitCode -ne 0) { throw "The installer does not carry the app (self-test $($t.ExitCode))" }
           New-Item -ItemType Directory -Force -Path "Output" | Out-Null
-          Copy-Item "dist\Waveform.exe" "Output\Waveform_Installer.exe" -Force
+          Copy-Item "dist\Waveform_Installer.exe" "Output\Waveform_Installer.exe" -Force
           Get-Item "Output\Waveform_Installer.exe" | Format-List Name, Length
 
       - name: Upload Windows installer

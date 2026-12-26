@@ -756,7 +756,8 @@ def _run_app(settings: Settings, api_key: str, inject: bool = True,
                 local=not settings.use_cloud,
                 model_status=lambda: getattr(engine._transcriber, "status", "ready"),
                 on_close=on_show_main,
-                retry_model=getattr(engine._transcriber, "retry", None))
+                retry_model=getattr(engine._transcriber, "retry", None),
+                skip_welcome=IS_WINDOWS and "--after-install" in sys.argv)
             history_bridge.updated.connect(
                 setup_win.note_dictation, Qt.ConnectionType.QueuedConnection)
             QTimer.singleShot(300, lambda: (setup_win.show(), setup_win.raise_(),
@@ -817,14 +818,11 @@ def _close_splash() -> None:
 def main() -> int:
     init_sentry()
     install_crash_hook()
-    if IS_WINDOWS and getattr(sys, "frozen", False):
-        # The downloaded Waveform_Installer.exe is the app itself: it
-        # installs itself, then hands over to the installed copy.
+    if IS_WINDOWS and getattr(sys, "frozen", False) and "--uninstall" in sys.argv:
+        # Settings > Apps > Uninstall runs "Waveform.exe --uninstall".
+        # (Installing is done by Waveform_Installer.exe, src/win_setup.py.)
         from src import win_install
-        if "--uninstall" in sys.argv:
-            return win_install.run_uninstall(quiet="--quiet" in sys.argv)
-        if win_install.run_setup_if_needed():
-            return 0
+        return win_install.run_uninstall(quiet="--quiet" in sys.argv)
     parser = argparse.ArgumentParser(prog="dictation",
                                      description=f"{APP_NAME} v{VERSION}")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {VERSION}")

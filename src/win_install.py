@@ -1,16 +1,24 @@
-"""Windows install / uninstall done by Waveform itself (no Inno Setup).
+"""Windows install / uninstall (no Inno Setup).
 
-The file people download (Waveform_Installer.exe) is the app. When it runs
-from anywhere other than its install folder it quietly:
+Two programs are built for Windows:
+
+* **Waveform** -- the app, built as a folder (``Waveform.exe`` next to an
+  ``_internal`` folder), so it starts straight away instead of unpacking
+  itself on every launch.
+* **Waveform_Installer.exe** -- the download (``src/win_setup.py``). It
+  carries that folder inside and shows a small silver window: Install ->
+  progress bar -> Done -> Open Waveform. The app then shows the same silver
+  walkthrough as on Ubuntu.
+
+Installing (``install_app``):
 
   1. closes a running Waveform and removes an old Inno Setup install,
-  2. copies itself to %LOCALAPPDATA%\\Programs\\Waveform\\Waveform.exe
-     (the folder the old installer used, so History and settings carry over),
+  2. copies the app folder to %LOCALAPPDATA%\\Programs\\Waveform (the folder
+     the older versions used, so History and settings carry over),
   3. adds Start menu and desktop shortcuts and an entry under
-     Settings > Apps (uninstall runs ``Waveform.exe --uninstall``),
-  4. starts the installed copy, which shows the silver walkthrough.
+     Settings > Apps (uninstall runs ``Waveform.exe --uninstall``).
 
-The silver splash stays on screen meanwhile, so no grey wizard appears.
+Everything is per user (HKCU, the user's own folders): no admin prompt.
 Paths and the registry root are parameters so tests can use temp folders.
 """
 from __future__ import annotations
@@ -23,12 +31,14 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from src.version import APP_NAME, VERSION
 
 log = logging.getLogger(__name__)
 
 EXE_NAME = "Waveform.exe"
+INTERNAL = "_internal"                  # PyInstaller's folder next to the exe
 OLD_EXE_NAME = "dictation.exe"          # what the Inno installer shipped
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Waveform"
 OLD_INNO_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Waveform_is1"
@@ -37,6 +47,14 @@ RUN_VALUE = "Waveform"
 PUBLISHER = "XgenF1"
 _NO_WINDOW = 0x08000000                 # CREATE_NO_WINDOW
 _DETACHED = 0x00000008                  # DETACHED_PROCESS
+
+# User data the app keeps next to the exe (see src/config.BASE_DIR). An
+# update never touches these; uninstall removes them only when asked.
+DATA_NAMES = ("history.db", "settings.json", "credentials.json", ".env",
+              "setup_done", "logs")
+_STAGING = ".installing"
+
+Progress = Callable[[float, str], None]
 
 
 @dataclass
@@ -64,17 +82,14 @@ def default_places() -> Places:
     )
 
 
-def _same(a: Path, b: Path) -> bool:
-    try:
-        return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
-    except OSError:
-        return False
+def has_old_data(places: Places) -> bool:
+    """Does the install folder already hold History or settings?"""
+    return any((places.install_dir / n).exists()
+               for n in ("history.db", "settings.json", "credentials.json"))
 
 
-def needs_install(running_exe: Path, places: Places) -> bool:
-    """True when this copy is not the installed Waveform.exe (e.g. it runs
-    from Downloads), i.e. it should install itself first."""
-    return not _same(running_exe, places.exe)
+def folder_size(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
 def uninstall_entry(places: Places, size_bytes: int) -> dict[str, object]:
@@ -180,17 +195,53 @@ def remove_old_inno(places: Places, wait_s: float = 20.0) -> None:
         time.sleep(0.3)
 
 
-def copy_exe(src: Path, dest: Path, tries: int = 20) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".new")
-    shutil.copy2(src, tmp)
+def _remove(path: Path, tries: int = 20) -> None:
+    """Delete a file or folder, retrying while a closing app still holds it."""
     for i in range(tries):
         try:
-            os.replace(tmp, dest)   # fails while the old exe is still running
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
             return
         except PermissionError:
+            if i == tries - 1:
+                raise
             time.sleep(0.25)
-    raise PermissionError(f"Could not replace {dest} (is Waveform still running?)")
+
+
+def copy_app(src_dir: Path, dest_dir: Path, progress: Progress | None = None,
+             start: float = 0.0, end: float = 1.0) -> None:
+    """Copy the app folder into dest_dir, reporting progress by bytes.
+
+    The new files go to a staging folder first, and only replace the old
+    app once they are all copied, so a failed copy never leaves a broken
+    install. User data (DATA_NAMES) in dest_dir is never touched."""
+    files = [f for f in src_dir.rglob("*") if f.is_file()]
+    total = sum(f.stat().st_size for f in files) or 1
+    stage = dest_dir / _STAGING
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    done = 0
+    last = -1.0
+    for f in files:
+        target = stage / f.relative_to(src_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, target)
+        done += f.stat().st_size
+        frac = start + (end - start) * done / total
+        if progress and frac - last >= 0.005:
+            progress(frac, "Copying files")
+            last = frac
+    # Swap: old app files out, new ones in. Data files stay where they are.
+    for item in stage.iterdir():
+        if item.name in DATA_NAMES:
+            continue
+        old = dest_dir / item.name
+        _remove(old)
+        os.replace(item, old)
+    shutil.rmtree(stage, ignore_errors=True)
 
 
 def make_shortcut(link: Path, target: Path) -> None:
@@ -204,37 +255,55 @@ def make_shortcut(link: Path, target: Path) -> None:
     _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
 
 
-def install(running_exe: Path, places: Places | None = None) -> Path:
-    """Install this copy and return the installed exe's path."""
+def install_app(src_dir: Path, places: Places | None = None,
+                progress: Progress | None = None) -> Path:
+    """Install the app folder `src_dir` and return the installed exe."""
     places = places or default_places()
+    say = progress or (lambda f, t: None)
+    if not (src_dir / EXE_NAME).is_file():
+        raise FileNotFoundError(f"{EXE_NAME} is missing from the installer")
     own = (os.getpid(), os.getppid())
     # Read before the old uninstaller runs: it deletes this value.
     autostart_was_on = read_value(RUN_KEY, RUN_VALUE) is not None
+    say(0.02, "Closing Waveform")
     close_running(EXE_NAME, own)
     close_running(OLD_EXE_NAME, own)
+    say(0.05, "Removing the old version")
     remove_old_inno(places)
-    copy_exe(running_exe, places.exe)
+    places.install_dir.mkdir(parents=True, exist_ok=True)
+    copy_app(src_dir, places.install_dir, say, 0.08, 0.92)
+    say(0.94, "Adding shortcuts")
     for link in places.shortcuts:
         make_shortcut(link, places.exe)
-    write_uninstall_entry(uninstall_entry(places, places.exe.stat().st_size))
+    say(0.98, "Finishing")
+    size = sum(folder_size(places.install_dir / n) if (places.install_dir / n).is_dir()
+               else (places.install_dir / n).stat().st_size
+               for n in (EXE_NAME, INTERNAL) if (places.install_dir / n).exists())
+    write_uninstall_entry(uninstall_entry(places, size))
     repoint_autostart(places.exe, autostart_was_on)
+    say(1.0, "Installed")
     log.info("Installed %s %s to %s", APP_NAME, VERSION, places.exe)
     return places.exe
 
 
-def launch(exe: Path) -> None:
-    subprocess.Popen([str(exe)], cwd=str(exe.parent), close_fds=True,
+def launch(exe: Path, *args: str) -> None:
+    subprocess.Popen([str(exe), *args], cwd=str(exe.parent), close_fds=True,
                      creationflags=_DETACHED)
 
 
-# User data the app keeps next to the exe (see src/config.BASE_DIR).
-DATA_NAMES = ("history.db", "settings.json", "credentials.json", ".env",
-              "setup_done", "logs")
+def uninstall_command(places: Places, delete_data: bool) -> str:
+    """cmd.exe line that removes the app once this process has exited."""
+    d = places.install_dir
+    if delete_data:
+        return f'rmdir /s /q "{d}"'
+    # App files only; the folder itself goes only if no data is left in it.
+    return (f'rmdir /s /q "{d / INTERNAL}" & del /f /q "{places.exe}" '
+            f'& rmdir "{d}" 2>nul')
 
 
 def uninstall(places: Places | None = None, delete_data: bool = False) -> None:
     """Remove shortcuts, Settings > Apps entry, autostart and (after this
-    process exits) the exe; user data too only if asked."""
+    process exits) the app; user data too only if asked."""
     places = places or default_places()
     close_running(EXE_NAME, (os.getpid(), os.getppid()))
     for link in places.shortcuts:
@@ -244,13 +313,9 @@ def uninstall(places: Places | None = None, delete_data: bool = False) -> None:
             pass
     remove_autostart()
     delete_key(UNINSTALL_KEY)
-    d = places.install_dir
     # A running exe can't delete itself: a hidden cmd waits a moment, then
     # removes the files once this process has exited.
-    if delete_data:
-        rm = f'rmdir /s /q "{d}"'
-    else:
-        rm = f'del /f /q "{places.exe}" & rmdir "{d}" 2>nul'
+    rm = uninstall_command(places, delete_data)
     subprocess.Popen(["cmd", "/c", f"ping 127.0.0.1 -n 4 >nul & {rm}"],
                      creationflags=_NO_WINDOW | _DETACHED, close_fds=True)
 
@@ -288,25 +353,6 @@ def _message(title: str, text: str, ask: bool = False) -> bool:
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
     box.exec()
-    return True
-
-
-def run_setup_if_needed() -> bool:
-    """Called first thing on Windows. Returns True when this process
-    installed and handed over to the installed copy (caller should exit)."""
-    if not getattr(sys, "frozen", False):
-        return False
-    running = Path(sys.executable)
-    if not needs_install(running, default_places()):
-        return False
-    try:
-        exe = install(running)
-    except Exception as e:
-        log.exception("Install failed")
-        _message("Waveform", f"Waveform could not be installed.\n\n{e}")
-        return True
-    launch(exe)
-    close_splash()
     return True
 
 

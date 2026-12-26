@@ -279,3 +279,13 @@ def test_closing_early_keeps_setup_for_next_start(tmp_path, monkeypatch):
     win.show()
     win._finish()
     assert not S.needs_setup()
+
+
+def test_after_windows_install_setup_starts_at_speech_model():
+    """The Windows installer already showed the welcome and system check."""
+    win = SetupWindow("ctrl+win", local=True, open_mic=False,
+                      model_status=lambda: "downloading 10%",
+                      keyboard_problem=lambda: "", skip_welcome=True)
+    assert win.current_page() == "model"
+    assert win._brand.isVisibleTo(win)
+    win.close()
